@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url"
 import QRCode from "qrcode"
 import { ulid } from "ulid"
 import imageSize from "image-size"
-import urlRegexSafe from "url-regex-safe"
 import { encode as encodeSilk, isSilk } from "silk-wasm"
 import { startWebUI, isWebUIInitialized } from "./webui/server.js"
 import { GroupStats } from "./components/group-stats.js"
@@ -223,16 +222,20 @@ const adapter = new (class QQBotAdapter {
     this.toQRCodeRegExp = false
     if (config.toQRCode === true) {
       this.urlMode = "qrcode"
-      this.toQRCodeRegExp = urlRegexSafe()
+      // url-regex-safe 未安装 re2 时会回退原生 RegExp，存在灾难性回溯（ReDoS），
+      // 曾导致整个进程 100% CPU 卡死；这里改用线性安全的正则
+      this.toQRCodeRegExp = /https?:\/\/[^\s<>"']+/gi
     } else if (config.toQRCode === "link") {
       this.urlMode = "link"
-      this.toQRCodeRegExp = urlRegexSafe()
+      // 同上：避免 url-regex-safe 在长文本上卡死整个进程
+      this.toQRCodeRegExp = /https?:\/\/[^\s<>"']+/gi
     } else if (typeof config.toQRCode === "string" && config.toQRCode) {
       this.urlMode = "qrcode"
       this.toQRCodeRegExp = new RegExp(config.toQRCode, "g")
     } else if (config.toQRCode && typeof config.toQRCode === "object") {
       this.urlMode = "qrcode"
-      this.toQRCodeRegExp = urlRegexSafe(config.toQRCode)
+      // 不再使用 url-regex-safe（无 re2 时会回退原生 RegExp，存在 ReDoS）
+      this.toQRCodeRegExp = /https?:\/\/[^\s<>"']+/gi
     }
 
     // 外部 ID 格式由 config.idFormat 控制；默认裸 openid，Windows 文件名安全。
