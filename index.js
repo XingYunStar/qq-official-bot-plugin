@@ -461,6 +461,11 @@ const adapter = new (class QQBotAdapter {
     return text.replace(/@/g, "@​").replace(/<qqbot-/g, "<qqbot-​")
   }
 
+  /** 判断素材/图片地址是否可用于 Markdown；https: 这种半截地址视为无效 */
+  isValidImageUrl(url) {
+    return typeof url === "string" && /^(qqbot-media:\/\/|https?:\/\/)/.test(url) && url.length > 8
+  }
+
   async makeBotImage(file, data) {
     if (!config.toBotUpload) return
     const buffer = Buffer.isBuffer(file) ? file : await Bot.Buffer(file).catch(() => null)
@@ -473,32 +478,36 @@ const adapter = new (class QQBotAdapter {
       for (const i of bots) {
         const sdk = Bot[i]?.sdk
         if (!sdk?.uploadMaterialImage) continue
-        const cached = this.getMaterial(i, md5)
-        if (cached?.url) return cached
-        const meta = this.getImageMeta(buffer)
-        const upload = () =>
-          sdk.uploadMaterialImage(buffer, {
-            fileName: meta.fileName,
-            contentType: meta.contentType,
-          })
-        try {
-          await this.ensureMaterialCapacity(i)
-          let image
+        const result = await this.withMaterialLock(i, async () => {
+          const cached = this.getMaterial(i, md5)
+          if (cached?.url && this.isValidImageUrl(cached.url)) return cached
+          const meta = this.getImageMeta(buffer)
+          const upload = () =>
+            sdk.uploadMaterialImage(buffer, {
+              fileName: meta.fileName,
+              contentType: meta.contentType,
+            })
           try {
-            image = await upload()
+            await this.ensureMaterialCapacity(i)
+            let image
+            try {
+              image = await upload()
+            } catch (err) {
+              if (!this.isMaterialLimitError(err)) throw err
+              Bot.makeLog("warn", ["素材图数量已满，清理旧素材后重试", err?.message || err], i)
+              await this.clearMaterialImages(i, { free: 50 })
+              image = await upload()
+            }
+            if (image?.url && this.isValidImageUrl(image.url)) {
+              this.trackMaterial(i, image, md5)
+              return image
+            }
           } catch (err) {
-            if (!this.isMaterialLimitError(err)) throw err
-            Bot.makeLog("warn", ["素材图数量已满，清空后重试", err?.message || err], i)
-            await this.clearMaterialImages(i)
-            image = await upload()
+            Bot.makeLog("error", ["Markdown 图片素材上传失败", err], i)
           }
-          if (image?.url) {
-            this.trackMaterial(i, image, md5)
-            return image
-          }
-        } catch (err) {
-          Bot.makeLog("error", ["Markdown 图片素材上传失败", err], i)
-        }
+          return null
+        })
+        if (result?.url) return result
       }
     }
     // 兼容其他上传接口
@@ -506,11 +515,20 @@ const adapter = new (class QQBotAdapter {
       if (!Bot[i].uploadImage) continue
       try {
         const image = await Bot[i].uploadImage(buffer || file)
-        if (image.url) return image
+        if (image?.url && this.isValidImageUrl(image.url)) return image
       } catch (err) {
         Bot.makeLog("error", ["Bot", i, "图片上传错误", file, err])
       }
     }
+  }
+
+  /** 同一机器人的素材上传、满额清空、重试必须串行，避免并发清空删掉刚上传的素材 */
+  withMaterialLock(id, task) {
+    this.materialLocks ||= new Map()
+    const prev = this.materialLocks.get(id) || Promise.resolve()
+    const next = prev.catch(() => {}).then(task)
+    this.materialLocks.set(id, next.catch(() => {}))
+    return next
   }
 
   /** 根据文件头判断图片格式（素材上传要求扩展名与 contentType 一致） */
@@ -539,7 +557,8 @@ const adapter = new (class QQBotAdapter {
   async makeMarkdownImage(data, file, summary = "图片", noCompress = false) {
     if (sharp && !noCompress) file = await this.compressImage(data, file)
     const buffer = await Bot.Buffer(file)
-    const image = (await this.makeBotImage(buffer, data)) || { url: await Bot.fileToUrl(file) }
+    let image = await this.makeBotImage(buffer, data)
+    if (!this.isValidImageUrl(image?.url)) image = { url: String(await Bot.fileToUrl(file)) }
 
     if (!image.width || !image.height)
       try {
@@ -2187,19 +2206,28 @@ const adapter = new (class QQBotAdapter {
     return { image_id: imageId, url: item.url, reused: true }
   }
 
-  /** 删除当前机器人平台上的全部素材图（含非本进程上传的），用于数量满时立即清空 */
-  async clearMaterialImages(id) {
+  /** 清理旧素材图：默认全部删除；指定 free/keep 时只删最旧的几张，保留正在使用的素材 */
+  async clearMaterialImages(id, { free = 0, keep = 0 } = {}) {
     const sdk = Bot[id]?.sdk
-    if (!sdk) return
-    const ids = new Set(this.materials[id] ? [...this.materials[id].keys()] : [])
+    if (!sdk) return 0
+    const ids = new Map()
+    for (const [imageId, item] of this.materials[id] || []) ids.set(imageId, item.t || 0)
     try {
       const images = await sdk.getMaterialImages()
-      for (const image of images || []) if (image?.image_id) ids.add(image.image_id)
+      for (const image of images || []) {
+        if (!image?.image_id) continue
+        const time = image.created_at ? new Date(image.created_at).getTime() || 0 : 0
+        if (!ids.has(image.image_id)) ids.set(image.image_id, time)
+      }
     } catch (err) {
       Bot.makeLog("warn", ["查询素材列表失败", err?.message || err], id)
     }
+    if (!ids.size) return 0
+    const ordered = [...ids.entries()].sort((a, b) => (a[1] || 0) - (b[1] || 0))
+    const keepCount = free > 0 ? Math.max(0, ordered.length - free) : Math.max(0, keep)
+    const toDelete = ordered.slice(0, Math.max(0, ordered.length - keepCount))
     let deleted = 0
-    for (const imageId of ids)
+    for (const [imageId] of toDelete)
       try {
         await sdk.deleteMaterialImage(imageId)
         this.materials[id]?.delete(imageId)
@@ -2210,14 +2238,15 @@ const adapter = new (class QQBotAdapter {
       }
     this.materialMd5[id]?.clear()
     this.scheduleMaterialSave(id)
-    if (deleted) Bot.makeLog("mark", `已清空 ${deleted} 张素材图`, id)
+    if (deleted) Bot.makeLog("mark", `已清理 ${deleted} 张素材图，保留 ${Math.max(0, ordered.length - deleted)} 张`, id)
+    return deleted
   }
 
-  /** 达到 100 张就立即清空 */
+  /** 达到 100 张时清理最旧的 50 张，保留新上传的素材 */
   async ensureMaterialCapacity(id) {
     if ((this.materials[id]?.size || 0) >= MATERIAL_MAX) {
-      Bot.makeLog("warn", "素材图达到 100 张，立即清空", id)
-      await this.clearMaterialImages(id)
+      Bot.makeLog("warn", "素材图达到 100 张，清理旧素材", id)
+      await this.clearMaterialImages(id, { free: 50 })
     }
   }
 
