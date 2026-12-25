@@ -1819,13 +1819,22 @@ export function startWebUI({ adapter, config, configSave, Bot, logger }) {
         const id = url.searchParams.get("bot")
         try {
           const service = Bot[id].sdk.menuPanelService
-          const [menu, panels] = await Promise.all([
+          const scopes = ["group", "c2c", "channel", "dm"]
+          const [menu, ...pages] = await Promise.all([
             service.getCustomMenu().catch(() => null),
-            service.getCommandPanels({}).catch(() => null),
+            ...scopes.map(scope =>
+              service.getCommandPanels({ scope, limit: 50 }).catch(() => ({ records: [] })),
+            ),
           ])
+          const panels = []
+          for (const page of pages) {
+            for (const item of page?.records || page?.panels || []) {
+              if (item?.panel_id) panels.push(item)
+            }
+          }
           return json(res, 200, {
             menu: menu?.menu ?? menu ?? null,
-            panels: panels?.panels ?? panels?.list ?? panels ?? [],
+            panels,
           })
         } catch (err) {
           return json(res, 500, { error: String(err.message || err) })
@@ -1837,16 +1846,43 @@ export function startWebUI({ adapter, config, configSave, Bot, logger }) {
           const result = await Bot[body.bot].sdk.menuPanelService.updateCustomMenu(body.menu)
           return json(res, 200, result || { ok: true })
         } catch (err) {
-          return json(res, 500, { error: String(err.message || err) })
+          return json(res, 500, { error: String(err.response?.data?.message || err.message || err) })
+        }
+      }
+      if (pathname === "/api/panel" && req.method === "GET") {
+        const id = url.searchParams.get("bot")
+        const panelId = url.searchParams.get("id")
+        try {
+          return json(res, 200, await Bot[id].sdk.menuPanelService.getCommandPanel(panelId))
+        } catch (err) {
+          return json(res, 500, { error: String(err.response?.data?.message || err.message || err) })
         }
       }
       if (pathname === "/api/panel" && req.method === "POST") {
         const body = JSON.parse((await readBody(req)) || "{}")
         try {
-          const result = await Bot[body.bot].sdk.menuPanelService.createCommandPanel(body.panel)
+          const options = body.scope
+            ? {
+                scope: body.scope,
+                target_type: body.target_type,
+                panel: body.panel,
+                ...(Array.isArray(body.group_openids) ? { group_openids: body.group_openids } : {}),
+                ...(Array.isArray(body.user_openids) ? { user_openids: body.user_openids } : {}),
+              }
+            : body.panel
+          const result = await Bot[body.bot].sdk.menuPanelService.createCommandPanel(options)
           return json(res, 200, result || { ok: true })
         } catch (err) {
-          return json(res, 500, { error: String(err.message || err) })
+          return json(res, 500, { error: String(err.response?.data?.message || err.message || err) })
+        }
+      }
+      if (pathname === "/api/panel" && req.method === "PUT") {
+        const body = JSON.parse((await readBody(req)) || "{}")
+        try {
+          const result = await Bot[body.bot].sdk.menuPanelService.updateCommandPanel(body.panel_id, body.panel)
+          return json(res, 200, result || { ok: true })
+        } catch (err) {
+          return json(res, 500, { error: String(err.response?.data?.message || err.message || err) })
         }
       }
       if (pathname === "/api/panel" && req.method === "DELETE") {
@@ -1856,7 +1892,19 @@ export function startWebUI({ adapter, config, configSave, Bot, logger }) {
           await Bot[id].sdk.menuPanelService.deleteCommandPanel(panelId)
           return json(res, 200, { ok: true })
         } catch (err) {
-          return json(res, 500, { error: String(err.message || err) })
+          return json(res, 500, { error: String(err.response?.data?.message || err.message || err) })
+        }
+      }
+      if (pathname === "/api/panel/target" && req.method === "PUT") {
+        const body = JSON.parse((await readBody(req)) || "{}")
+        try {
+          const options = { op: body.op }
+          if (Array.isArray(body.group_openids)) options.group_openids = body.group_openids
+          if (Array.isArray(body.user_openids)) options.user_openids = body.user_openids
+          await Bot[body.bot].sdk.menuPanelService.updateCommandPanelTargets(body.panel_id, options)
+          return json(res, 200, { ok: true })
+        } catch (err) {
+          return json(res, 500, { error: String(err.response?.data?.message || err.message || err) })
         }
       }
 

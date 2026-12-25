@@ -207,7 +207,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   if (b.dataset.tab === "qq") loadQQ()
   if (b.dataset.tab === "menu") loadMenu()
 })
-$("#botSel").onchange = () => { state.bot = $("#botSel").value }
+$("#botSel").onchange = () => { state.bot = $("#botSel").value; if (state.tab === "menu") loadMenu() }
 
 /* stats */
 function rangeLabel(r){ return ({today:"今天",yesterday:"昨天","7d":"近 7 天","14d":"近 14 天","30d":"近 30 天",month:"本月",total:"总览"})[r] || r }
@@ -2802,67 +2802,468 @@ function renderDevelopers(sessionId, developers) {
 }
 
 /* menu / panels */
+const menuUI = { items: [] }
+const panelUI = { panels: [], filter: "all", mode: null, editingId: "", detail: null, items: [] }
+
+function charUnits(value) {
+  return [...String(value || "")].reduce((n, ch) => n + (ch.codePointAt(0) > 0x7f ? 2 : 1), 0)
+}
+function checkText(label, value, max, required = true) {
+  const text = String(value ?? "").trim()
+  if (required && !text) throw new Error(`${label}不能为空`)
+  if (charUnits(text) > max) throw new Error(`${label}最多 ${max} 个字符（中文按 2 个计算）`)
+  return text
+}
+function checkHttps(label, value, required = true) {
+  const text = checkText(label, value, 500, required)
+  if (text && !/^https:\/\//i.test(text)) throw new Error(`${label}必须以 https:// 开头`)
+  return text
+}
+function newMenuItem(type = "send_message") {
+  const item = { name: "菜单项", type }
+  if (type === "send_message") item.send_message = "#菜单"
+  else if (type === "link") item.link = "https://"
+  else if (type === "switch") item.switch = { switch_id: "switch_1", default: false }
+  else if (type === "menu") item.sub_menu_items = []
+  return item
+}
+function newSubMenuItem(type = "send_message") {
+  return type === "link"
+    ? { name: "子菜单", type: "link", link: "https://" }
+    : { name: "子菜单", type: "send_message", send_message: "#帮助" }
+}
+function newPanelItem(type = "command") {
+  const item = { name: type === "link" ? "链接" : "指令", type }
+  if (type === "link") item.link = "https://"
+  item.desc = ""
+  item.only_admin = false
+  return item
+}
+function menuTypeLabel(type) {
+  return ({ send_message: "发送消息", link: "链接", switch: "开关", menu: "子菜单" })[type] || type
+}
+function subMenuTypeLabel(type) {
+  return type === "link" ? "链接" : "发送消息"
+}
+function panelScopeLabel(scope) {
+  return ({ group: "群聊", c2c: "单聊", channel: "文字子频道", dm: "频道私信" })[scope] || scope
+}
+function targetLabel(panel) {
+  if (panel.target_type === "all") return '<span class="tag ok">全部</span>'
+  const count = (panel.group_openids?.length || 0) + (panel.user_openids?.length || 0)
+  return `<span class="tag violet">指定${count ? ` ${count} 个` : ""}</span>`
+}
+function renderMenu() {
+  const root = $("#menuEditor")
+  if (!root) return
+  if (!menuUI.items.length) {
+    root.innerHTML = '<div class="mp-empty">还没有自定义菜单项，点击「添加菜单项」开始配置。自定义菜单只对 C2C 单聊生效。</div>'
+    return
+  }
+  root.innerHTML = menuUI.items.map((item, index) => {
+    const type = item.type || "send_message"
+    const typeOptions = ["send_message", "link", "switch", "menu"].map(t =>
+      `<option value="${t}" ${t === type ? "selected" : ""}>${menuTypeLabel(t)}</option>`).join("")
+    let fields = ""
+    if (type === "send_message") {
+      fields = `<label class="mp-field mp-span2">发送内容
+        <input data-menu-field="send_message" data-menu-index="${index}" value="${esc(item.send_message || "")}" placeholder="点击后填入聊天输入框的文本，例如 #菜单">
+      </label>`
+    } else if (type === "link") {
+      fields = `<label class="mp-field mp-span2">跳转链接
+        <input data-menu-field="link" data-menu-index="${index}" value="${esc(item.link || "")}" placeholder="https://example.com">
+      </label>`
+    } else if (type === "switch") {
+      fields = `<label class="mp-field">开关 ID
+          <input data-menu-field="switch_id" data-menu-index="${index}" value="${esc(item.switch?.switch_id || "")}" placeholder="例如 search">
+        </label>
+        <label class="mp-check"><input type="checkbox" data-menu-field="switch_default" data-menu-index="${index}" ${item.switch?.default ? "checked" : ""}> 默认开启</label>`
+    } else if (type === "menu") {
+      const subs = item.sub_menu_items || []
+      fields = `<div class="mp-field mp-span2">子菜单列表
+        <div class="mp-sub-list">
+          ${subs.length ? subs.map((sub, subIndex) => {
+            const subType = sub.type || "send_message"
+            const subFields = subType === "link"
+              ? `<input data-sub-field="link" data-menu-index="${index}" data-sub-index="${subIndex}" value="${esc(sub.link || "")}" placeholder="https://example.com">`
+              : `<input data-sub-field="send_message" data-menu-index="${index}" data-sub-index="${subIndex}" value="${esc(sub.send_message || "")}" placeholder="发送内容">`
+            return `<div class="mp-subitem">
+              <div class="mp-subitem-row">
+                <input data-sub-field="name" data-menu-index="${index}" data-sub-index="${subIndex}" value="${esc(sub.name || "")}" placeholder="子菜单名称">
+                <select data-sub-field="type" data-menu-index="${index}" data-sub-index="${subIndex}">
+                  ${["send_message", "link"].map(t => `<option value="${t}" ${t === subType ? "selected" : ""}>${subMenuTypeLabel(t)}</option>`).join("")}
+                </select>
+                <span class="mp-sub-actions">
+                  <button class="ghost" type="button" data-menu-action="sub-up" data-menu-index="${index}" data-sub-index="${subIndex}" ${subIndex === 0 ? "disabled" : ""}>↑</button>
+                  <button class="ghost" type="button" data-menu-action="sub-down" data-menu-index="${index}" data-sub-index="${subIndex}" ${subIndex === subs.length - 1 ? "disabled" : ""}>↓</button>
+                  <button class="danger" type="button" data-menu-action="sub-del" data-menu-index="${index}" data-sub-index="${subIndex}">删除</button>
+                </span>
+              </div>
+              <div class="mp-subitem-body">${subFields}</div>
+            </div>`
+          }).join("") : '<div class="muted" style="font-size:11px">还没有子菜单项</div>'}
+        </div>
+        <div class="row" style="margin-top:8px"><button class="ghost" type="button" data-menu-action="add-sub" data-menu-index="${index}" ${subs.length >= 5 ? "disabled" : ""}>添加子菜单</button><span class="muted" style="font-size:11px">最多 5 个，不能再嵌套子菜单</span></div>
+      </div>`
+    }
+    return `<div class="mp-item">
+      <div class="mp-item-head">
+        <span class="mp-index">#${index + 1}</span>
+        <input data-menu-field="name" data-menu-index="${index}" value="${esc(item.name || "")}" placeholder="按钮名称">
+        <select data-menu-field="type" data-menu-index="${index}">${typeOptions}</select>
+        <span class="mp-item-actions">
+          <button class="ghost" type="button" data-menu-action="up" data-menu-index="${index}" ${index === 0 ? "disabled" : ""}>↑</button>
+          <button class="ghost" type="button" data-menu-action="down" data-menu-index="${index}" ${index === menuUI.items.length - 1 ? "disabled" : ""}>↓</button>
+          <button class="danger" type="button" data-menu-action="del" data-menu-index="${index}">删除</button>
+        </span>
+      </div>
+      <div class="mp-item-body ${type === "send_message" || type === "link" ? "only-one" : ""}">${fields}</div>
+    </div>`
+  }).join("")
+}
+
+function serializeMenu() {
+  if (menuUI.items.length > 10) throw new Error("自定义菜单最多 10 个一级菜单")
+  return menuUI.items.map(item => {
+    const type = item.type || "send_message"
+    const out = { name: checkText("菜单名称", item.name, 10), type }
+    if (type === "send_message") {
+      out.send_message = checkText("发送内容", item.send_message, 100)
+    } else if (type === "link") {
+      out.link = checkHttps("菜单链接", item.link)
+    } else if (type === "switch") {
+      out.switch = {
+        switch_id: checkText("开关 ID", item.switch?.switch_id, 64),
+        default: !!item.switch?.default,
+      }
+    } else if (type === "menu") {
+      if (!Array.isArray(item.sub_menu_items) || !item.sub_menu_items.length) throw new Error("子菜单至少需要一个子项")
+      if (item.sub_menu_items.length > 5) throw new Error("子菜单最多 5 个")
+      out.sub_menu_items = item.sub_menu_items.map(sub => {
+        const subType = sub.type || "send_message"
+        const s = { name: checkText("子菜单名称", sub.name, 14), type: subType }
+        if (subType === "link") s.link = checkHttps("子菜单链接", sub.link)
+        else s.send_message = checkText("子菜单发送内容", sub.send_message, 100)
+        return s
+      })
+    }
+    return out
+  })
+}
+
+async function loadCustomMenu() {
+  const data = await api("/api/menu?bot=" + encodeURIComponent(state.bot))
+  menuUI.items = Array.isArray(data.menu?.items) ? data.menu.items : []
+  renderMenu()
+}
+async function loadPanels() {
+  const data = await api("/api/menu?bot=" + encodeURIComponent(state.bot))
+  panelUI.panels = data.panels || []
+  renderPanels()
+}
 async function loadMenu() {
   try {
     const data = await api("/api/menu?bot=" + encodeURIComponent(state.bot))
-    $("#menuJson").value = data.menu ? JSON.stringify(data.menu, null, 2) : ""
-    const panels = data.panels || []
-    $("#panelTable").innerHTML = "<tr><th>panel_id</th><th>摘要</th><th>操作</th></tr>" +
-      (panels.map(p => `<tr><td>${esc(p.panel_id)}</td><td class="muted">${esc(JSON.stringify(p.panel || p).slice(0,80))}</td><td><button class="danger" data-panel="${esc(p.panel_id)}">删除</button></td></tr>`).join("") || "<tr><td colspan=3 class='muted'>暂无面板</td></tr>")
-    $("#panelTable").querySelectorAll("[data-panel]").forEach(b => b.onclick = async () => {
-      if (!confirm("删除指令面板 " + b.dataset.panel + "？")) return
-      try { await api("/api/panel?bot=" + encodeURIComponent(state.bot) + "&id=" + encodeURIComponent(b.dataset.panel), { method: "DELETE" }); loadMenu() } catch (e) { toast(e.message) }
-    })
-  } catch (e) { toast(e.message) }
+    menuUI.items = Array.isArray(data.menu?.items) ? data.menu.items : []
+    panelUI.panels = data.panels || []
+    renderMenu()
+    renderPanels()
+  } catch (e) {
+    $("#menuMsg").textContent = e.message
+    toast(e.message)
+  }
 }
-const MENU_EXAMPLE = {
-  items: [
-    { name: "功能菜单", type: "send_message", send_message: "#菜单" },
-    { name: "今日天气", type: "send_message", send_message: "#天气" },
-    { name: "签到", type: "send_message", send_message: "#签到" },
-    { name: "官网", type: "link", link: "https://bot.q.qq.com/" },
-    { name: "更多", type: "menu", sub_menu_items: [
-      { name: "帮助", type: "send_message", send_message: "#帮助" },
-      { name: "关于", type: "send_message", send_message: "#关于" },
-    ]},
-    { name: "提醒", type: "switch", switch: { switch_id: "remind", default: true } },
-  ],
+
+$("#menuAdd").onclick = () => {
+  if (menuUI.items.length >= 10) return toast("自定义菜单最多 10 个一级菜单")
+  menuUI.items.push(newMenuItem())
+  renderMenu()
 }
-const PANEL_EXAMPLE = {
-  scope: "group",
-  target_type: "all",
-  panel: {
-    remark: "QQBot 功能面板",
-    items: [
-      { name: "#菜单", type: "command", desc: "打开功能菜单" },
-      { name: "#签到", type: "command", desc: "每日签到" },
-      { name: "#天气 上海", type: "command", desc: "查询天气" },
-      { name: "QQ 开放平台", type: "link", link: "https://bot.q.qq.com/" },
-    ],
-  },
-}
-$("#menuSample").onclick = () => { $("#menuJson").value = JSON.stringify(MENU_EXAMPLE, null, 2); $("#menuMsg").textContent = "已填入示例" }
-$("#menuFormat").onclick = () => {
-  try { $("#menuJson").value = JSON.stringify(JSON.parse($("#menuJson").value || "{}"), null, 2); $("#menuMsg").textContent = "已格式化" }
-  catch (e) { $("#menuMsg").textContent = e.message }
-}
-$("#panelSample").onclick = () => { $("#panelJson").value = JSON.stringify(PANEL_EXAMPLE, null, 2); $("#panelMsg").textContent = "已填入示例" }
-$("#menuLoad").onclick = loadMenu
-$("#panelReload").onclick = loadMenu
+$("#menuReload").onclick = loadCustomMenu
 $("#menuSave").onclick = async () => {
   try {
-    const menu = JSON.parse($("#menuJson").value || "{}")
+    const menu = { items: serializeMenu() }
     await api("/api/menu", { method: "PUT", body: JSON.stringify({ bot: state.bot, menu }) })
     $("#menuMsg").textContent = "已保存"
-  } catch (e) { $("#menuMsg").textContent = e.message }
+    toast("自定义菜单已保存")
+    await loadCustomMenu()
+  } catch (e) { $("#menuMsg").textContent = e.message; toast(e.message) }
 }
-$("#panelCreate").onclick = async () => {
+$("#menuClear").onclick = async () => {
+  if (!confirm("清空当前机器人的全局自定义菜单？")) return
   try {
-    const panel = JSON.parse($("#panelJson").value || "{}")
-    await api("/api/panel", { method: "POST", body: JSON.stringify({ bot: state.bot, panel }) })
-    $("#panelMsg").textContent = "已创建"; loadMenu()
-  } catch (e) { $("#panelMsg").textContent = e.message }
+    await api("/api/menu", { method: "PUT", body: JSON.stringify({ bot: state.bot, menu: { items: [] } }) })
+    menuUI.items = []
+    renderMenu()
+    $("#menuMsg").textContent = "已清空"
+    toast("自定义菜单已清空")
+  } catch (e) { $("#menuMsg").textContent = e.message; toast(e.message) }
 }
+$("#menuEditor").addEventListener("input", e => {
+  const el = e.target
+  if (!el.dataset) return
+  const index = Number(el.dataset.menuIndex)
+  if (!Number.isInteger(index)) return
+  const item = menuUI.items[index]
+  if (!item) return
+  if (el.dataset.menuField && el.dataset.menuField !== "type" && el.dataset.menuField !== "switch_default") {
+    if (el.dataset.menuField === "switch_id") item.switch ||= { switch_id: "", default: false }, item.switch.switch_id = el.value
+    else item[el.dataset.menuField] = el.value
+  }
+  if (el.dataset.subField && el.dataset.subField !== "type") {
+    const sub = item.sub_menu_items?.[Number(el.dataset.subIndex)]
+    if (sub) sub[el.dataset.subField] = el.value
+  }
+})
+$("#menuEditor").addEventListener("change", e => {
+  const el = e.target
+  if (!el.dataset) return
+  const index = Number(el.dataset.menuIndex)
+  if (!Number.isInteger(index) || !menuUI.items[index]) return
+  if (el.dataset.menuField === "type") {
+    const next = newMenuItem(el.value)
+    next.name = menuUI.items[index].name
+    menuUI.items[index] = next
+    renderMenu()
+  } else if (el.dataset.menuField === "switch_default") {
+    menuUI.items[index].switch ||= { switch_id: "", default: false }
+    menuUI.items[index].switch.default = el.checked
+  } else if (el.dataset.subField === "type") {
+    const subIndex = Number(el.dataset.subIndex)
+    const sub = menuUI.items[index].sub_menu_items?.[subIndex]
+    if (sub) {
+      const next = newSubMenuItem(el.value)
+      next.name = sub.name
+      menuUI.items[index].sub_menu_items[subIndex] = next
+      renderMenu()
+    }
+  }
+})
+$("#menuEditor").addEventListener("click", e => {
+  const btn = e.target.closest("[data-menu-action]")
+  if (!btn) return
+  const index = Number(btn.dataset.menuIndex)
+  const item = menuUI.items[index]
+  if (!item) return
+  const action = btn.dataset.menuAction
+  if (action === "up" && index > 0) [menuUI.items[index - 1], menuUI.items[index]] = [menuUI.items[index], menuUI.items[index - 1]]
+  else if (action === "down" && index < menuUI.items.length - 1) [menuUI.items[index + 1], menuUI.items[index]] = [menuUI.items[index], menuUI.items[index + 1]]
+  else if (action === "del") menuUI.items.splice(index, 1)
+  else if (action === "add-sub") {
+    item.sub_menu_items ||= []
+    if (item.sub_menu_items.length >= 5) return
+    item.sub_menu_items.push(newSubMenuItem())
+  } else if (action === "sub-del") {
+    item.sub_menu_items?.splice(Number(btn.dataset.subIndex), 1)
+  } else if (action === "sub-up" || action === "sub-down") {
+    const subIndex = Number(btn.dataset.subIndex)
+    const list = item.sub_menu_items || []
+    const target = action === "sub-up" ? subIndex - 1 : subIndex + 1
+    if (list[subIndex] && list[target]) [list[subIndex], list[target]] = [list[target], list[subIndex]]
+  }
+  renderMenu()
+})
+
+function renderPanels() {
+  const list = panelUI.panels.filter(p => panelUI.filter === "all" || p.scope === panelUI.filter)
+  if (!list.length) {
+    $("#panelTable").innerHTML = '<tbody><tr><td colspan="6" class="table-empty">暂无指令面板</td></tr></tbody>'
+    return
+  }
+  $("#panelTable").innerHTML = `<thead><tr><th>场景</th><th>作用范围</th><th>备注</th><th>元素</th><th>面板 ID</th><th>操作</th></tr></thead>
+    <tbody>${list.map(p => `<tr>
+      <td><span class="tag cyan">${esc(panelScopeLabel(p.scope))}</span></td>
+      <td>${targetLabel(p)}</td>
+      <td>${esc(p.panel?.remark || "")}</td>
+      <td>${p.panel?.items?.length || 0}</td>
+      <td><span class="mp-panel-id" title="${esc(p.panel_id)}">${esc(p.panel_id)}</span></td>
+      <td><button class="ghost" data-panel-action="edit" data-panel-id="${esc(p.panel_id)}">编辑</button> <button class="danger" data-panel-action="delete" data-panel-id="${esc(p.panel_id)}">删除</button></td>
+    </tr>`).join("")}</tbody>`
+}
+$("#panelFilter").onchange = e => { panelUI.filter = e.target.value; renderPanels() }
+$("#panelReload").onclick = loadPanels
+$("#panelTable").addEventListener("click", async e => {
+  const btn = e.target.closest("[data-panel-action]")
+  if (!btn) return
+  const id = btn.dataset.panelId
+  if (btn.dataset.panelAction === "delete") {
+    if (!confirm("删除指令面板 " + id + "？")) return
+    try { await api("/api/panel?bot=" + encodeURIComponent(state.bot) + "&id=" + encodeURIComponent(id), { method: "DELETE" }); toast("已删除指令面板"); await loadPanels() }
+    catch (err) { toast(err.message) }
+    return
+  }
+  if (btn.dataset.panelAction === "edit") {
+    try {
+      const detail = await api("/api/panel?bot=" + encodeURIComponent(state.bot) + "&id=" + encodeURIComponent(id))
+      openPanelEditor(detail, "edit")
+    } catch (err) { toast(err.message) }
+  }
+})
+$("#panelNew").onclick = () => openPanelEditor(null, "create")
+
+function syncPanelTargetControls() {
+  const scope = $("#panelScope").value
+  const editing = panelUI.mode === "edit"
+  if (!editing && (scope === "channel" || scope === "dm") && $("#panelTargetType").value !== "all") $("#panelTargetType").value = "all"
+  const specific = $("#panelTargetType").value === "specific" && ["group", "c2c"].includes(scope)
+  $("#panelTargetWrap").classList.toggle("hide", !specific)
+  $("#panelTargetType").disabled = editing || scope === "channel" || scope === "dm"
+  $("#panelScope").disabled = editing
+  $("#panelTargetHint").textContent = scope === "group" ? "群 openid，一行一个或逗号分隔，最多 20 个" : "用户 user_openid，一行一个或逗号分隔，最多 20 个"
+}
+function renderPanelItems() {
+  const root = $("#panelItems")
+  if (!panelUI.items.length) {
+    root.innerHTML = '<div class="mp-empty">还没有面板元素，点击「添加元素」开始配置。</div>'
+    return
+  }
+  root.innerHTML = panelUI.items.map((item, index) => {
+    const type = item.type || "command"
+    return `<div class="mp-item">
+      <div class="mp-item-head">
+        <span class="mp-index">#${index + 1}</span>
+        <input data-panel-field="name" data-panel-index="${index}" value="${esc(item.name || "")}" placeholder="元素名称">
+        <select data-panel-field="type" data-panel-index="${index}">
+          <option value="command" ${type === "command" ? "selected" : ""}>指令</option>
+          <option value="link" ${type === "link" ? "selected" : ""}>链接</option>
+        </select>
+        <span class="mp-item-actions">
+          <button class="ghost" type="button" data-panel-action="item-up" data-panel-index="${index}" ${index === 0 ? "disabled" : ""}>↑</button>
+          <button class="ghost" type="button" data-panel-action="item-down" data-panel-index="${index}" ${index === panelUI.items.length - 1 ? "disabled" : ""}>↓</button>
+          <button class="danger" type="button" data-panel-action="item-del" data-panel-index="${index}">删除</button>
+        </span>
+      </div>
+      <div class="mp-item-body">
+        <label class="mp-field">描述
+          <input data-panel-field="desc" data-panel-index="${index}" value="${esc(item.desc || "")}" placeholder="最多 30 个字符">
+        </label>
+        ${type === "link" ? `<label class="mp-field">链接
+          <input data-panel-field="link" data-panel-index="${index}" value="${esc(item.link || "")}" placeholder="https://example.com">
+        </label>` : `<label class="mp-check"><input type="checkbox" data-panel-field="only_admin" data-panel-index="${index}" ${item.only_admin ? "checked" : ""}> 仅管理员可操作</label>`}
+        ${type === "link" ? `<label class="mp-check"><input type="checkbox" data-panel-field="only_admin" data-panel-index="${index}" ${item.only_admin ? "checked" : ""}> 仅管理员可操作</label>` : ""}
+      </div>
+    </div>`
+  }).join("")
+}
+function openPanelEditor(detail, mode) {
+  panelUI.mode = mode
+  panelUI.detail = detail
+  panelUI.editingId = detail?.panel_id || ""
+  const scope = detail?.scope || "group"
+  $("#panelScope").value = scope
+  $("#panelTargetType").value = detail?.target_type || "all"
+  $("#panelRemark").value = detail?.panel?.remark || ""
+  panelUI.items = JSON.parse(JSON.stringify(detail?.panel?.items || []))
+  const ids = detail?.group_openids || detail?.user_openids || []
+  $("#panelTargetIds").value = ids.join("\n")
+  $("#panelEditorTitle").textContent = mode === "edit" ? "编辑指令面板" : "新建指令面板"
+  $("#panelEditorMsg").textContent = ""
+  $("#panelEditor").classList.remove("hide")
+  syncPanelTargetControls()
+  renderPanelItems()
+  $("#panelEditor").scrollIntoView({ behavior: "smooth", block: "nearest" })
+}
+function closePanelEditor() {
+  panelUI.mode = null
+  panelUI.detail = null
+  panelUI.editingId = ""
+  panelUI.items = []
+  $("#panelEditor").classList.add("hide")
+}
+function parseOpenids(text) {
+  return [...new Set(String(text || "").split(/[\s,，]+/).map(x => x.trim()).filter(Boolean))]
+}
+function panelPayload() {
+  if (panelUI.items.length > 20) throw new Error("指令面板最多 20 个元素")
+  const items = panelUI.items.map(item => {
+    const type = item.type || "command"
+    const out = { name: checkText("元素名称", item.name, 14), type }
+    const desc = checkText("元素描述", item.desc, 30, false)
+    if (desc) out.desc = desc
+    if (type === "link") out.link = checkHttps("元素链接", item.link)
+    if (item.only_admin) out.only_admin = true
+    return out
+  })
+  const remark = checkText("面板备注", $("#panelRemark").value, 255, false)
+  return remark ? { items, remark } : { items }
+}
+$("#panelTargetType").onchange = () => syncPanelTargetControls()
+$("#panelScope").onchange = () => syncPanelTargetControls()
+$("#panelItemAdd").onclick = () => {
+  if (panelUI.items.length >= 20) return toast("指令面板最多 20 个元素")
+  panelUI.items.push(newPanelItem())
+  renderPanelItems()
+}
+$("#panelItems").addEventListener("input", e => {
+  const el = e.target
+  if (!el.dataset || !el.dataset.panelField) return
+  const index = Number(el.dataset.panelIndex)
+  const item = panelUI.items[index]
+  if (!item) return
+  const field = el.dataset.panelField
+  if (field !== "type" && field !== "only_admin") item[field] = el.value
+})
+$("#panelItems").addEventListener("change", e => {
+  const el = e.target
+  if (!el.dataset || !el.dataset.panelField) return
+  const index = Number(el.dataset.panelIndex)
+  const item = panelUI.items[index]
+  if (!item) return
+  if (el.dataset.panelField === "only_admin") item.only_admin = el.checked
+  else if (el.dataset.panelField === "type") {
+    const next = newPanelItem(el.value)
+    next.name = item.name
+    panelUI.items[index] = next
+    renderPanelItems()
+  }
+})
+$("#panelItems").addEventListener("click", e => {
+  const btn = e.target.closest("[data-panel-action]")
+  if (!btn) return
+  const action = btn.dataset.panelAction
+  const index = Number(btn.dataset.panelIndex)
+  if (action === "item-del") panelUI.items.splice(index, 1)
+  else if (action === "item-up" && index > 0) [panelUI.items[index - 1], panelUI.items[index]] = [panelUI.items[index], panelUI.items[index - 1]]
+  else if (action === "item-down" && index < panelUI.items.length - 1) [panelUI.items[index + 1], panelUI.items[index]] = [panelUI.items[index], panelUI.items[index + 1]]
+  else return
+  renderPanelItems()
+})
+$("#panelCancel").onclick = closePanelEditor
+$("#panelCancel2").onclick = closePanelEditor
+$("#panelSave").onclick = async () => {
+  try {
+    const panel = panelPayload()
+    const scope = $("#panelScope").value
+    const targetType = $("#panelTargetType").value === "specific" && ["group", "c2c"].includes(scope) ? "specific" : "all"
+    const ids = targetType === "specific" ? parseOpenids($("#panelTargetIds").value) : []
+    if (ids.length > 20) throw new Error("指定用户/群最多 20 个")
+    if (targetType === "specific" && !ids.length) throw new Error("指定范围至少填写一个 openid")
+    if (panelUI.mode === "edit") {
+      const id = panelUI.editingId
+      await api("/api/panel", { method: "PUT", body: JSON.stringify({ bot: state.bot, panel_id: id, panel }) })
+      if (panelUI.detail?.target_type === "specific") {
+        const oldKey = scope === "group" ? "group_openids" : "user_openids"
+        const field = scope === "group" ? "group_openids" : "user_openids"
+        const old = new Set(panelUI.detail[oldKey] || [])
+        const next = new Set(ids)
+        const add = [...next].filter(x => !old.has(x))
+        const del = [...old].filter(x => !next.has(x))
+        if (add.length) await api("/api/panel/target", { method: "PUT", body: JSON.stringify({ bot: state.bot, panel_id: id, op: "add", [field]: add }) })
+        if (del.length) await api("/api/panel/target", { method: "PUT", body: JSON.stringify({ bot: state.bot, panel_id: id, op: "del", [field]: del }) })
+      }
+      toast("指令面板已更新")
+    } else {
+      const body = { bot: state.bot, scope, target_type: targetType, panel }
+      if (targetType === "specific") body[scope === "group" ? "group_openids" : "user_openids"] = ids
+      await api("/api/panel", { method: "POST", body: JSON.stringify(body) })
+      toast("指令面板已创建")
+    }
+    closePanelEditor()
+    await loadPanels()
+    $("#panelMsg").textContent = ""
+  } catch (e) { $("#panelEditorMsg").textContent = e.message; toast(e.message) }
+}
+
 
 /* ---------- system status ---------- */
 function fmtBytes(n) {

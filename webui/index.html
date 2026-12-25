@@ -8,7 +8,7 @@
 <script>
 try{const t=localStorage.getItem('qqbot_theme');document.documentElement.dataset.theme=t||'dark'}catch(e){}
 </script>
-<link rel="stylesheet" href="/style.css?v=20261114.1">
+<link rel="stylesheet" href="/style.css?v=20261226.2">
 <link rel="stylesheet" href="/vendor/katex.min.css">
 </head>
 <body>
@@ -361,15 +361,81 @@ try{const t=localStorage.getItem('qqbot_theme');document.documentElement.dataset
   </section>
 
   <section id="tab-menu" class="hide">
-    <h2>自定义菜单（仅 C2C 生效）</h2>
-    <p class="muted">自定义菜单仅 C2C 生效。支持 send_message / link / menu（子菜单）/ switch 四种类型，最多 5 个一级菜单。</p>
-    <div class="row"><button class="ghost" id="menuLoad">读取</button><button id="menuSave">保存菜单</button><button class="ghost" id="menuSample">填入示例</button><button class="ghost" id="menuFormat">格式化</button><span class="muted" id="menuMsg"></span></div>
-    <textarea id="menuJson" spellcheck="false" style="min-height:220px" placeholder='{"items": [...]}'></textarea>
-    <h2>指令面板</h2>
-    <p class="muted">指令面板需要 scope（group / c2c / channel / dm）和 panel.items，target_type=all 表示对所有群生效。</p>
-    <div class="row"><button id="panelCreate">创建面板（JSON）</button><button class="ghost" id="panelReload">刷新列表</button><button class="ghost" id="panelSample">填入示例</button><span class="muted" id="panelMsg"></span></div>
-    <textarea id="panelJson" spellcheck="false" style="min-height:140px" placeholder='{"scope":"group","target_type":"all","panel":{"items":[...]}}'></textarea>
-    <div style="overflow:auto;margin-top:10px"><table id="panelTable"></table></div>
+    <div class="menu-section-head">
+      <div>
+        <h2>自定义菜单</h2>
+        <p class="muted">仅 C2C 单聊窗口生效，最多 10 个一级菜单，子菜单最多 5 个且不能再嵌套。设置后对所有用户生效。</p>
+      </div>
+      <div class="row">
+        <button class="ghost" id="menuReload">读取菜单</button>
+        <button id="menuAdd">添加菜单项</button>
+        <button id="menuSave">保存菜单</button>
+        <button class="ghost" id="menuClear">清空菜单</button>
+        <span class="muted" id="menuMsg"></span>
+      </div>
+    </div>
+    <div id="menuEditor" class="mp-list"></div>
+    <p class="muted mp-hint">支持发送消息、链接跳转、开关、折叠子菜单四种类型；保存会覆盖机器人当前全局菜单。</p>
+
+    <div class="menu-section-head panel-head">
+      <div>
+        <h2>指令面板</h2>
+        <p class="muted">支持 group / c2c / channel / dm 四种场景。group 和 c2c 支持指定群/用户，channel 和 dm 仅支持全局配置。一个机器人最多 20 个面板。</p>
+      </div>
+      <div class="row">
+        <select id="panelFilter" aria-label="筛选面板场景">
+          <option value="all">全部场景</option>
+          <option value="group">群聊 group</option>
+          <option value="c2c">单聊 c2c</option>
+          <option value="channel">频道 channel</option>
+          <option value="dm">频道私信 dm</option>
+        </select>
+        <button class="ghost" id="panelReload">刷新列表</button>
+        <button id="panelNew">新建面板</button>
+        <span class="muted" id="panelMsg"></span>
+      </div>
+    </div>
+    <div class="table-wrap"><table id="panelTable"></table></div>
+
+    <div class="card mp-panel-editor hide" id="panelEditor">
+      <div class="row between">
+        <h3 id="panelEditorTitle">新建指令面板</h3>
+        <button class="ghost" id="panelCancel">取消</button>
+      </div>
+      <div class="mp-grid">
+        <label class="mp-field">生效场景
+          <select id="panelScope">
+            <option value="group">群聊 group</option>
+            <option value="c2c">单聊 c2c</option>
+            <option value="channel">文字子频道 channel</option>
+            <option value="dm">频道私信 dm</option>
+          </select>
+        </label>
+        <label class="mp-field">作用范围
+          <select id="panelTargetType">
+            <option value="all">全部用户/群</option>
+            <option value="specific">指定用户/群</option>
+          </select>
+        </label>
+        <label class="mp-field mp-span2" id="panelRemarkWrap">备注
+          <input id="panelRemark" maxlength="255" placeholder="仅开发者可见，不对用户展示">
+        </label>
+        <label class="mp-field mp-span2 hide" id="panelTargetWrap">目标 openid
+          <textarea id="panelTargetIds" placeholder="每行一个 openid，也可以用逗号分隔，最多 20 个"></textarea>
+          <small class="muted" id="panelTargetHint"></small>
+        </label>
+      </div>
+      <div class="row between mp-items-head">
+        <h4>面板元素 <span class="muted">最多 20 个</span></h4>
+        <button class="ghost" id="panelItemAdd">添加元素</button>
+      </div>
+      <div id="panelItems" class="mp-list"></div>
+      <div class="row mp-editor-actions">
+        <button id="panelSave">保存面板</button>
+        <button class="ghost" id="panelCancel2">取消</button>
+        <span class="muted" id="panelEditorMsg"></span>
+      </div>
+    </div>
   </section>
 
   <section id="tab-qq" class="hide">
@@ -438,7 +504,7 @@ try{const t=localStorage.getItem('qqbot_theme');document.documentElement.dataset
 <script src="/vendor/marked.umd.js"></script>
 <script src="/vendor/katex.min.js"></script>
 <script src="/vendor/purify.min.js"></script>
-<script src="/app.js?v=20261114.1"></script>
+<script src="/app.js?v=20261226.1"></script>
 </body>
 </html>
 
