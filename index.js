@@ -188,6 +188,15 @@ function slimEvent(e) {
       operator_id: e.operator_id,
       username: e.username,
       join_request_id: e.join_request_id,
+      bot_openid: e.bot_openid,
+      allow_proactive_msg: e.allow_proactive_msg,
+      previous_allow_proactive_msg: e.previous_allow_proactive_msg,
+      recv_msg_setting: e.recv_msg_setting,
+      previous_recv_msg_setting: e.previous_recv_msg_setting,
+      member_role: e.member_role,
+      previous_member_role: e.previous_member_role,
+      admin_permissions: e.admin_permissions,
+      changes: e.changes,
       time: e.time,
     }),
   })
@@ -197,12 +206,15 @@ function slimEvent(e) {
 /** 日志里展示接口原始错误，避免只看到 undefined */
 function rawError(err) {
   try {
-    const raw = err?.response?.data ?? err?.response ?? err?.cause ?? err
+    const raw = err?.data ?? err?.response?.data ?? err?.response ?? err?.cause ?? err
     if (raw == null) return String(err || "")
     if (typeof raw === "string") return raw.slice(0, 1200)
     let text = JSON.stringify(raw)
     if (!text || text === "{}" || text === "[]") {
       text = `${err?.name || "Error"}: ${err?.message || ""}\n${err?.stack || ""}`
+    }
+    if (err?.traceId || err?.status) {
+      text = `code=${err?.code ?? ""} status=${err?.status ?? ""} traceId=${err?.traceId ?? ""}\n${text}`
     }
     return text.length > 1200 ? text.slice(0, 1200) + "…" : text
   } catch {
@@ -215,7 +227,7 @@ const adapter = new (class QQBotAdapter {
     this.id = "QQBot"
     this.name = "QQBot"
     this.path = "data/QQBot/"
-    this.version = "qq-official-bot v1.3.4"
+    this.version = "qq-official-bot v1.3.6"
 
     // URL 处理方式：qrcode=转二维码（旧行为）、link=转 Markdown 链接、off=原样发送
     this.urlMode = "off"
@@ -1861,6 +1873,7 @@ const adapter = new (class QQBotAdapter {
       // 群管理与群信息（qq-official-bot 群聊 API）
       getInfo: () => i.bot.sdk.groupService.getInfo(i.group_id),
       getBotState: () => i.bot.sdk.groupService.getBotState(i.group_id),
+      getAnnounces: (options = {}) => i.bot.sdk.groupService.getAnnounces(i.group_id, options),
       getMemberInfo: async user_id => {
         const raw = this.rawId(user_id)
         const cached = i.bot.gml.get(i.group_id)?.get(this.makeId(id, raw))
@@ -2474,16 +2487,19 @@ const adapter = new (class QQBotAdapter {
    */
   appendQuotedMessage(id, data, event) {
     if (data.message_type !== "group") return
-    if (data.message.some(i => i.type === "reply")) return
     const elements = event.msg_elements || event.msgElements || []
     const quote = elements.find(i => Number(i?.message_type ?? i?.messageType) === 103)
-    if (!quote) return
     const scene = this.parseMessageScene(event)
-    const refIdx = quote.msg_idx || quote.msgIdx || scene.ref_msg_idx
-    const known = refIdx ? this.lookupRef(id, refIdx) : null
+    const existingReply = data.message.find(i => i.type === "reply")
+    const refIdx = existingReply?.id || quote?.msg_idx || quote?.msgIdx || scene.ref_msg_idx
+    if (!refIdx) return
+    const known = this.lookupRef(id, refIdx)
     const quote_id = known?.m || refIdx
     if (!quote_id) return
-    const content = typeof quote.content === "string" ? quote.content : ""
+    const content =
+      (typeof quote?.content === "string" ? quote.content : "") ||
+      known?.raw_message ||
+      ""
     const gid = event.group_id ?? event.group_openid
     const entry = {
       message_id: quote_id,
@@ -2497,6 +2513,12 @@ const adapter = new (class QQBotAdapter {
     }
     if (gid) this.msgCache.set(`g:${this.rawId(gid)}:${quote_id}`, entry)
     data.quote_content = content
+    // SDK 1.3.6 已根据 ref_msg_idx 生成 reply 元素；这里把它替换成缓存的真实消息 ID。
+    if (existingReply) {
+      if (known?.m) existingReply.id = known.m
+      return
+    }
+    if (!quote) return
     data.message.unshift({ type: "reply", id: quote_id })
   }
 
@@ -3116,6 +3138,12 @@ const adapter = new (class QQBotAdapter {
       // 入群申请
       case "join_request":
         return this.makeJoinRequestNotice(id, event)
+      // 群机器人状态 / 成员角色变更（SDK 1.3.6+）
+      case "bot_proactive_msg_change":
+      case "bot_recv_scope_change":
+      case "bot_permission_change":
+      case "member_role_change":
+        return this.makeGroupStatusNotice(id, event, data.sub_type)
       // 好友新增 / 删除
       case "increase":
       case "decrease": {
@@ -3164,6 +3192,50 @@ const adapter = new (class QQBotAdapter {
         Bot.makeLog("debug", ["未处理的通知", { post_type: event.post_type, notice_type: event.notice_type, sub_type: event.sub_type, group_id: event.group_id, user_id: event.user_id }], id)
         return
     }
+  }
+
+  /** 群机器人状态/权限/成员角色变更 → notice.group.<sub_type> */
+  makeGroupStatusNotice(id, event, subType) {
+    const groupId = event.group_id ? this.makeId(id, event.group_id) : undefined
+    const data = {
+      post_type: "notice",
+      notice_type: "group",
+      sub_type: subType,
+      self_id: id,
+      bot: Bot[id],
+      group_id: groupId,
+      operator_id: event.operator_id ? this.makeId(id, event.operator_id) : undefined,
+      bot_openid: event.bot_openid,
+      time: event.time || Math.floor(Date.now() / 1000),
+    }
+    if (subType === "bot_proactive_msg_change") {
+      data.allow_proactive_msg = !!event.allow_proactive_msg
+      data.previous_allow_proactive_msg = !!event.previous_allow_proactive_msg
+    } else if (subType === "bot_recv_scope_change") {
+      data.recv_msg_setting = event.recv_msg_setting
+      data.previous_recv_msg_setting = event.previous_recv_msg_setting
+    } else if (subType === "bot_permission_change") {
+      data.changes = event.changes || []
+    } else if (subType === "member_role_change") {
+      data.user_id = event.user_id ? this.makeId(id, event.user_id) : undefined
+      data.member_role = event.member_role
+      data.previous_member_role = event.previous_member_role
+      data.admin_permissions = event.admin_permissions || []
+    }
+    if (this.groupStats && groupId) {
+      if (subType === "bot_proactive_msg_change")
+        this.groupStats.updateInfo(id, groupId, { allow_proactive: data.allow_proactive_msg })
+      else if (subType === "bot_recv_scope_change")
+        this.groupStats.updateInfo(id, groupId, { recv_msg_setting: data.recv_msg_setting })
+    }
+    if (subType === "bot_permission_change")
+      this.refreshGroupInfo(id, this.rawId(event.group_id), groupId).catch(() => {})
+    const label =
+      subType === "bot_proactive_msg_change" ? "主动消息" :
+      subType === "bot_recv_scope_change" ? "接收消息范围" :
+      subType === "bot_permission_change" ? "管理员权限" : "成员角色"
+    Bot.makeLog("mark", [`群${label}变更：[${groupId}]`, subType, data.allow_proactive_msg ?? data.recv_msg_setting ?? data.member_role ?? "", data.operator_id || ""], id)
+    return Bot.em(`notice.group.${subType}`, slimEvent(data))
   }
 
   /** 群成员进群 / 退群 → TRSS 的 notice.group.increase / decrease */

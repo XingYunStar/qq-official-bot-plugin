@@ -138,6 +138,7 @@ export class QQBotAdapterTest extends plugin {
         { reg: "^#qqbot身份", fnc: "identity" },
         { reg: "^#qqbot昵称", fnc: "nickname" },
         { reg: "^#qqbot群名$", fnc: "groupName" },
+        { reg: "^#qqbot群公告$", fnc: "groupAnnounces" },
         { reg: "^#qqbot原始$", fnc: "raw" },
         { reg: "^#qqbotat$", fnc: "at" },
         { reg: "^#qqbot引用$", fnc: "quote" },
@@ -192,6 +193,7 @@ export class QQBotAdapterTest extends plugin {
         "#qqbot身份 [@某人] —— 查询群成员身份（群主/管理员/成员）",
         "#qqbot昵称 [@某人] —— 获取昵称（优先用消息事件字段）",
         "#qqbot群名 —— 获取群名（优先用消息事件/缓存，其次群信息接口）",
+        "#qqbot群公告 —— 查询群公告/入群须知",
         "#qqbot原始 —— 调试：输出本条消息的原始事件字段",
         "#qqbotat —— 查看本条消息的 at / atBot 解析结果",
         "#qqbot引用 —— 发送一条引用回复",
@@ -221,6 +223,7 @@ export class QQBotAdapterTest extends plugin {
       inputMode: "replace",
       contentType: "markdown",
       msgId: e.message_id,
+      suggestPrompt: ["继续输出", "查看帮助", "结束"],
     })
     try {
       const chunks = [
@@ -709,6 +712,27 @@ $$`
       }
     }
     return e.reply([`昵称：${name || "(未知)"}`, `OpenID：${target}`, `数据来源：${from}`].join("\n"))
+  }
+
+  /** 查询群公告 / 入群须知（SDK 1.3.6+） */
+  async groupAnnounces() {
+    const e = this.e
+    if (!isQQBot(e)) return false
+    try {
+      const fn = e.group?.getAnnounces || (options => e.bot.sdk.groupService.getAnnounces(rawGroup(e), options))
+      const data = await fn({ limit: 10 })
+      const list = data?.announces || []
+      if (!list.length) return e.reply("当前群没有公告或入群须知")
+      return e.reply(
+        list.slice(0, 5).map((a, i) => {
+          const type = a.type === "instruction" ? "入群须知" : "公告"
+          const content = String(a.content || "").replace(/\s+/g, " ").slice(0, 200)
+          return `${i + 1}. [${type}${a.pinned ? " · 置顶" : ""}] ${content}`
+        }).join("\n"),
+      )
+    } catch (err) {
+      return e.reply(`❌ 查询群公告失败：${errText(err)}`)
+    }
   }
 
   /** 获取群名 */

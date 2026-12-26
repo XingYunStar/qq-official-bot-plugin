@@ -7,7 +7,7 @@
 基于 [qq-official-bot](https://www.npmjs.com/package/qq-official-bot) 重写，兼容旧版 [QQBot-Plugin](https://github.com/TimeRainStarSky/Yunzai-QQBot-Plugin)
 
 [![TRSS-Yunzai](https://img.shields.io/badge/TRSS--Yunzai-3.1.3-8b5cf6?style=for-the-badge)](https://github.com/TimeRainStarSky/Yunzai)
-[![QQBot](https://img.shields.io/badge/qq--official--bot-1.3.4-22d3ee?style=for-the-badge)](https://www.npmjs.com/package/qq-official-bot)
+[![QQBot](https://img.shields.io/badge/qq--official--bot-1.3.6-22d3ee?style=for-the-badge)](https://www.npmjs.com/package/qq-official-bot)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.12-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![pnpm](https://img.shields.io/badge/pnpm-10-f69220?style=for-the-badge&logo=pnpm&logoColor=white)](https://pnpm.io/)
 
@@ -61,7 +61,7 @@
 
 ## 简介
 
-本插件是 [Yunzai-QQBot-Plugin](https://github.com/TimeRainStarSky/Yunzai-QQBot-Plugin)（基于 [`qq-group-bot`](https://www.npmjs.com/package/qq-group-bot)）的**新版实现**，改用持续维护的 [`qq-official-bot`](https://www.npmjs.com/package/qq-official-bot) 1.3.4，在保留旧版配置、命令、数据目录的基础上，补上了旧版缺失的一批官方能力。
+本插件是 [Yunzai-QQBot-Plugin](https://github.com/TimeRainStarSky/Yunzai-QQBot-Plugin)（基于 [`qq-group-bot`](https://www.npmjs.com/package/qq-group-bot)）的**新版实现**，改用持续维护的 [`qq-official-bot`](https://www.npmjs.com/package/qq-official-bot) 1.3.6，在保留旧版配置、命令、数据目录的基础上，补上了旧版缺失的一批官方能力。
 
 - 适配器 ID、`config/QQBot.yaml`、`data/QQBot/`、`#QQBotxxx` 命令全部沿用旧版，**可以从旧版直接迁移**
 - 收发消息内部仍使用 TRSS 熟悉的扁平消息结构，仅在适配器边界转换成 `qq-official-bot` 的 `{ type, data }`
@@ -350,8 +350,8 @@ https:
 | **群引用（发）** | 按官方要求把 `message_reference.message_id` 转成 `msg_idx`（引用用户消息）或 `ref_idx`（引用机器人自己的消息），引用气泡正常显示；被动回复的 `msg_id` 由消息池决定 |
 | **被动回复池** | 插件记录收到的群消息 ID，消息池保留 60 分钟；不限制单条消息的尝试次数。仅当平台返回明确的被动消息 ID 错误（304103 / 40034005 / 40034024 / 40034025 / 40034026 / 40034027 / 40034128）时改用下一条 ID；下一条仍失败才切换主动消息。超时、内容违规、主动消息频控等错误不盲目重发 |
 | **MD 图片素材** | 通过官方素材管理上传图片（使用**发消息的那个机器人**上传，`qqbot-media://` 与机器人绑定），Markdown 中直接引用 `qqbot-media://`，不需要公网 URL；上传后 **1 分钟自动删除未复用的图**（复用次数=0）；按 Buffer MD5 复用（记录持久化），复用次数最高的 **20 张**不会被 1 分钟清理；每天清理复用次数=0 的记录、每周只保留复用次数最高的 20 张；素材达到 **100 张**或平台返回数量上限错误时清理最旧的 50 张素材、保留最近使用的图片再重试；同一机器人的素材上传与清理串行，避免并发清空导致图片引用失效；上传失败自动回退到 `server.yaml` 的 `url` |
-| **群管理** | `e.group.muteMember()` 禁言、`e.group.kickMember()` 踢人、`e.group.getInfo()` 群信息、`e.group.getMemberInfo()` 成员信息；`e.member.is_admin / is_owner`；WebUI 群聊支持右键 @、引用、禁言、踢人、退出群聊 |
-| **群通知** | 成员进群/退群 → `notice.group.increase/decrease`；入群申请 → `notice.group.join_request`（依赖 `GROUP_MEMBER` intent + 管理员权限）；机器人被拉群 → `notice.group.bot.increase` |
+| **群管理** | `e.group.muteMember()` 禁言、`e.group.kickMember()` 踢人、`e.group.getInfo()` 群信息、`e.group.getBotState()` 机器人状态、`e.group.getAnnounces()` 群公告、`e.group.getMemberInfo()` 成员信息；`e.member.is_admin / is_owner`；WebUI 群聊支持右键 @、引用、禁言、踢人、退出群聊 |
+| **群通知** | 成员进群/退群 → `notice.group.increase/decrease`；入群申请 → `notice.group.join_request`（依赖 `GROUP_MEMBER` intent + 管理员权限）；机器人被拉群 → `notice.group.bot.increase`；机器人主动消息/接收范围/权限/成员角色变更 → `notice.group.bot_proactive_msg_change` / `bot_recv_scope_change` / `bot_permission_change` / `member_role_change` |
 | **成员身份 / 昵称** | 优先使用消息事件 `author` / `mentions` 自带的 `member_role`、`username`，不依赖需要申请权限的「群成员详情」接口（接口报 `11253` 时自动回退） |
 | **入群审批** | 通过 `qq-official-bot` 的入群申请接口查询、同意、拒绝 |
 | **频道图片** | legacy（普通消息）模式支持 **multipart `file_image`** 直传，不依赖公网 URL；MD 模式优先素材上传，失败再转公网 URL |
@@ -720,7 +720,7 @@ master:
 
 ## 与旧版的差异
 
-- SDK：`qq-group-bot` 1.1.0（停更）→ `qq-official-bot` 1.3.4（持续维护）
+- SDK：`qq-group-bot` 1.1.0（停更）→ `qq-official-bot` 1.3.6（持续维护）
 - 域名：`api.sgroup.qq.com` → `api.bot.qq.com`（`sandbox` 已废弃）
 - 配置：推荐只填 `AppID:AppSecret`，自动获取机器人 QQ；兼容 `机器人QQ号:AppID:AppSecret:...` 和旧版含 Token 配置（Token 被忽略）
 - Intents：`GROUP_AT_MESSAGE_CREATE` + `C2C_MESSAGE_CREATE` 合并为 `GROUP_AND_C2C_EVENT`；新增 `GROUP_MEMBER`（1<<24）用于成员增减、入群申请

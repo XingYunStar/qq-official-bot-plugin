@@ -95,11 +95,14 @@ function collectDetails(args) {
     params: err.config.params,
     data: err.config.data,
   }, 10000) : ""
-  const response = err?.response?.data ? inspectValue(err.response.data, 10000) : ""
+  const responseData = err?.data ?? err?.response?.data
+  const response = responseData ? inspectValue(responseData, 10000) : ""
   const pieces = []
   if (context) pieces.push("【调用参数 / 消息内容】\n" + context)
   if (stack) pieces.push("【错误堆栈】\n" + stack)
   if (request) pieces.push("【请求信息】\n" + request)
+  if (err?.traceId || err?.status || err?.code)
+    pieces.push(`【接口错误信息】\ncode=${err?.code ?? ""} status=${err?.status ?? ""} traceId=${err?.traceId ?? ""}`)
   if (response) pieces.push("【接口响应】\n" + response)
   const detail = shortText(pieces.join("\n\n"), MAX_DETAIL)
   return { payload, context, stack, request, response, detail }
