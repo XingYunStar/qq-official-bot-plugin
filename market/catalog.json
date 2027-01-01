@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": 1798780233429,
+  "updatedAt": 1798780647490,
   "plugins": [
     {
       "id": "市场流程测试",
@@ -14,11 +14,11 @@
       "filename": "market-flow-test.js",
       "file": "market/plugins/market-flow-test.js",
       "homepage": "",
-      "size": 288,
-      "sha256": "cb50109a152e55e2274069535f65c60066bf0a086b878c222182ee360de7ed50",
+      "size": 300,
+      "sha256": "89cd4b5d5b805a88436deceedfedc0c20ed434f5a8d25b0b3b465c6e939592cf",
       "source": "official",
       "createdAt": 1798780233429,
-      "updatedAt": 1798780233429
+      "updatedAt": 1798780647490
     },
     {
       "id": "qqbot-group-admin",
