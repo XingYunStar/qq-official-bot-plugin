@@ -1,7 +1,25 @@
 {
   "version": 1,
-  "updatedAt": 1798779235544,
+  "updatedAt": 1798780233429,
   "plugins": [
+    {
+      "id": "市场流程测试",
+      "name": "市场流程测试",
+      "description": "插件市场 PR 自动合并测试",
+      "author": "XingYunStar",
+      "version": "1.0.0",
+      "tags": [
+        "测试"
+      ],
+      "filename": "market-flow-test.js",
+      "file": "market/plugins/market-flow-test.js",
+      "homepage": "",
+      "size": 288,
+      "sha256": "cb50109a152e55e2274069535f65c60066bf0a086b878c222182ee360de7ed50",
+      "source": "official",
+      "createdAt": 1798780233429,
+      "updatedAt": 1798780233429
+    },
     {
       "id": "qqbot-group-admin",
       "name": "QQBot 群管",
