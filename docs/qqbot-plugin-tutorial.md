@@ -133,7 +133,7 @@ TRSS-Yunzai/
 - 插件市场安装插件时，就是写入这里。
 - 适合单文件、依赖少、方便分发的插件。
 
-> 插件市场目前只支持单文件 `.js` 插件；目录插件会在「本地插件」里显示，但不能直接发布到市场。
+> 插件市场目前只支持单文件 `.js` 插件；目录插件会在「本地插件」里显示，但不能通过 PR 提交到市场。
 >
 > 单文件插件不会自动安装 npm 依赖；需要第三方包时，请确认 TRSS 环境已安装，或在目录插件中声明依赖。
 
@@ -1114,44 +1114,199 @@ logger.error("[MyPlugin] 异常", err)
 
 ## 14. 发布到插件市场
 
-### 14.1 打开插件页面
+### 14.1 市场结构
 
-WebUI → **插件**：
+QQBot 插件市场的数据放在仓库的 `market/` 目录，同时托管在 GitHub 和 Gitee：
 
-- 本地插件：扫描 `plugins/` 和 `plugins/example/*.js`。
-- 插件市场：搜索、安装、发布。
-- 开发教程：本文。
+- GitHub：<https://github.com/XingYunStar/qq-official-bot-plugin>
+- Gitee：<https://gitee.com/XingYunStar/qq-official-bot-plugin>
+- 市场目录：`market/`
+  - `catalog.json`：插件索引
+  - `plugins/*.js`：单文件插件源码
+  - `sources.json`：WebUI 使用的镜像源列表
+  - `schema.json`：`catalog.json` 的 JSON Schema
+  - `README.md`：PR 提交说明
 
-### 14.2 发布单文件插件
+WebUI 会从 `market/sources.json` 配置的源拉取 `market/catalog.json`：
 
-1. 确保插件是单文件 `.js`，例如 `my-plugin.js`。
-2. 在「本地插件」里找到它，点击「发布到市场」；或进入「插件市场」点击「发布插件」。
-3. 填写：
-   - 插件名称
-   - 版本
-   - 作者
-   - 安装文件名（`my-plugin.js`）
-   - 简介
-   - 标签
-   - 代码（可从本地插件载入，或选择电脑上的 `.js` 文件）
-4. 点击「发布到市场」。
+- Gitee 镜像
+- GitHub Raw
+- jsDelivr
+- jsDelivr Gcore
+- ghproxy.net
+- gh-proxy.com
 
-发布后：
+市场页面会显示每个源的连通状态和延迟；某个源超时或失败时自动尝试其他源。安装时还会校验插件文件的 `sha256`。
 
-- 市场数据保存在 `data/QQBot/plugin-market/catalog.json`。
-- 插件文件保存在 `data/QQBot/plugin-market/plugins/`。
-- 相同代码（SHA-256 相同）不会重复发布。
-- 发布不会执行代码；安装后才会被 TRSS 加载执行。
+### 14.2 准备单文件插件
 
-### 14.3 搜索与安装
+市场只接受单文件 `.js` 插件：
+
+- 例如 `my-plugin.js`，不要带路径。
+- 必须使用 `export class ... extends plugin`。
+- `super({...})` 至少包含 `name` 和 `dsc`。
+- 代码不超过 2MB。
+- 不能包含私钥、GitHub Token 等敏感内容。
+- 需要第三方 npm 包时，请确认 TRSS 环境已安装；市场不会自动安装依赖。
+
+### 14.3 用 WebUI 生成 PR 文件
+
+WebUI → **插件** → **插件市场** → **提交 PR**：
+
+1. 填写插件名称、插件 ID、版本、作者、安装文件名、简介、标签。
+2. 可以直接粘贴代码、选择电脑上的 `.js` 文件，或从「本地插件」载入。
+3. 点击「校验并生成 PR 文件」。
+4. 校验通过后会显示：
+   - `market/plugins/<文件名>.js` 路径
+   - 插件代码（可下载/复制）
+   - `catalog.json` 条目（可复制）
+   - 打开 GitHub 新建文件 / 编辑 catalog 的链接
+   - 打开 Gitee 镜像的链接
+   - 复制 PR 说明
+
+WebUI 只做格式校验和生成文件，不会直接写 GitHub/Gitee 仓库。官方上传流程始终是 PR。
+
+> 如果插件 ID 或文件名已存在，会给出提醒。更新已有插件时，请修改 `catalog.json` 里的原条目，不要重复新增条目。
+
+### 14.4 本地生成和校验
+
+把插件文件放到：
+
+```text
+market/plugins/my-plugin.js
+```
+
+运行目录生成脚本：
+
+```bash
+node scripts/build-market-catalog.mjs
+```
+
+它会扫描 `market/plugins/*.js`，计算 `size` 和 `sha256`，保留已有的 `tags`、`description`、`homepage`、`createdAt`。
+
+手动补充 `catalog.json` 条目：
+
+```json
+{
+  "id": "my-plugin",
+  "name": "我的插件",
+  "description": "插件简介",
+  "author": "你的名字",
+  "version": "1.0.0",
+  "tags": ["标签1", "标签2"],
+  "filename": "my-plugin.js",
+  "file": "market/plugins/my-plugin.js",
+  "size": 12345,
+  "sha256": "64位sha256",
+  "source": "official",
+  "homepage": "",
+  "createdAt": 1798778000000,
+  "updatedAt": 1798778000000
+}
+```
+
+然后运行校验：
+
+```bash
+node scripts/validate-market-pr.mjs
+```
+
+校验内容包括：
+
+- 插件文件名安全、单文件 `.js`
+- 代码大小、`export class ... extends plugin`
+- `super({ name, dsc })`
+- JavaScript 语法
+- 私钥 / GitHub Token 检查
+- `catalog.json` 字段完整
+- `size` / `sha256` 与文件一致
+- `id` / `filename` / `file` 不重复
+- 每个插件文件都登记在 `catalog.json`
+
+### 14.5 提交 PR
+
+1. Fork GitHub 仓库。
+2. 新建分支：
+
+```bash
+git checkout -b market/my-plugin
+```
+
+3. 添加：
+
+```text
+market/plugins/my-plugin.js
+market/catalog.json
+```
+
+4. 提交并推送：
+
+```bash
+git add market/plugins/my-plugin.js market/catalog.json
+git commit -m "新增插件：my-plugin"
+git push origin market/my-plugin
+```
+
+5. 在 GitHub 打开 PR，目标分支选 `main`（或 `dev`）。
+
+PR 只能修改：
+
+```text
+market/catalog.json
+market/plugins/*.js
+```
+
+PR 至少需要新增/修改一个插件文件，并同步更新 `catalog.json`。不能删除/重命名市场文件，不能改工作流或其他代码。
+
+### 14.6 自动校验与自动合并
+
+工作流：
+
+```text
+.github/workflows/validate-plugin-market.yml
+```
+
+在 PR 打开/更新时：
+
+1. 通过 GitHub API 读取 PR 文件（不会 checkout 或执行 PR 代码）。
+2. 运行 `scripts/validate-market-pr.mjs`。
+3. 校验通过：评论结果并开启自动合并（Squash）；如果仓库未启用 auto-merge，会尝试直接合并。
+4. 校验失败：评论错误，不合并。
+
+为了让自动合并生效，仓库需要：
+
+- 开启 **Allow auto-merge**
+- 允许 GitHub Actions 写入（`contents: write`、`pull-requests: write`、`issues: write`）
+- 如果启用了分支保护，请允许该工作流自动合并，或不要把“需要人工 review”设为市场 PR 的硬性条件
+
+> 自动合并的是**格式合规**的 PR，不代表代码安全审计。插件代码仍会在安装后执行，请只发布/安装可信代码。
+
+### 14.7 Gitee 镜像
+
+Gitee 仓库：
+
+```text
+https://gitee.com/XingYunStar/qq-official-bot-plugin
+```
+
+- 插件 PR 请在 GitHub 提交；合并后由镜像工作流同步到 Gitee。
+- 镜像工作流：`.github/workflows/mirror-to-gitee.yml`
+- 需要在 GitHub 仓库 Secrets 中配置 `GITEE_TOKEN`（Gitee 私人令牌，具有仓库写入权限）。
+- 未配置 `GITEE_TOKEN` 时，镜像工作流会跳过。
+- Gitee 作为国内访问/安装镜像，不单独维护 PR 自动合并。
+
+### 14.8 搜索与安装
 
 - 在市场搜索框输入名称、作者、标签、文件名。
 - 点击「安装」。
 - 安装目标：`plugins/example/<安装文件名>`。
+- 市场卡片会显示来源（Gitee / GitHub / CDN / 代理）和镜像连通状态。
+- 安装时会从可用源下载插件文件，并校验 `sha256`。
 - 如果目标已存在且内容不同，会提示覆盖安装。
 - 安装后 `plugins/example/` 会热加载；如果未生效，重启 TRSS。
+- 远程源全部不可用时，会使用上次成功的缓存或本地内置插件回退。
 
-### 14.4 内置插件：QQBot 群管
+### 14.9 内置插件：QQBot 群管
 
 插件市场内置了独立的「QQBot 群管」插件：
 
@@ -1163,21 +1318,19 @@ WebUI → **插件**：
 - 配置缓存、昵称缓存、机器人状态缓存
 - 配置/昵称文件自动监听重载
 
+插件源码：`market/plugins/qqbot-group-admin.js`。  
 安装后位置：`plugins/example/qqbot-group-admin.js`。
 
-### 14.5 安全
+### 14.10 安全
 
 > 插件代码会在 TRSS 中执行，拥有机器人的全部能力。  
 > 只发布/安装你信任的代码；不要安装来源不明的插件。  
 > 不要在市场插件里写 AppSecret、Token、Cookie 等敏感信息。
 
-市场目前是**本地市场**（数据在 `data/QQBot/plugin-market/`），不连接远程仓库。它适合：
-
-- 在同一个 TRSS 实例里整理自己的插件
-- 在本地测试发布/安装流程
-- 作为以后接入远程市场的本地接口
-
----
+- PR 校验只做格式、语法和明显的密钥扫描，不是安全审计。
+- 市场安装会校验 `sha256`，但不要把它当成代码签名。
+- 发现恶意插件请提交 issue 或 PR 移除。
+- WebUI 的「提交 PR」只生成文件，不会绕过 PR 直接写仓库。
 
 ## 15. 常见问题
 

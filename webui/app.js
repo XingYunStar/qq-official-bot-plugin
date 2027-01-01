@@ -87,6 +87,8 @@ let state = {
   pluginTab: "local", pluginLocal: [], pluginMarket: [], pluginLocalQuery: "", pluginMarketQuery: "",
   pluginTutorial: null, pluginTutorialLoaded: false, pluginLocalLoaded: false, pluginMarketLoaded: false,
   pluginMarketTotal: 0, pluginLocalTimer: null, pluginMarketTimer: null,
+  pluginSources: [], pluginRepo: { github: "", gitee: "", branch: "main" }, pluginMarketFromCache: false,
+  pluginMarketCacheAt: 0, pluginMarketRemoteUpdatedAt: 0, pluginPrResult: null,
 }
 let toastTimer = null
 const toast = (msg, sticky = false) => {
@@ -3381,7 +3383,7 @@ document.addEventListener("click", e => {
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") document.body.classList.remove("nav-open")
   if (e.altKey && /^[1-9]$/.test(e.key)) {
-    const tabs = ["stats","config","logs","system","materials","groups","chat","qq","menu"]
+    const tabs = ["stats","groups","chat","menu","materials","plugins","sandbox","data","logs"]
     const btn = document.querySelector(`nav button[data-tab="${tabs[Number(e.key)-1]}"]`)
     if (btn) btn.click()
   }
@@ -3419,16 +3421,17 @@ function switchTab(tab) {
 }
 const PALETTE_ACTIONS = [
   { label: "运营数据", icon: "01", hint: "Alt+1", run: () => switchTab("stats") },
-  { label: "配置中心", icon: "02", hint: "Alt+2", run: () => switchTab("config") },
-  { label: "运行日志", icon: "03", hint: "Alt+3", run: () => switchTab("logs") },
-  { label: "数据文件", icon: "DB", run: () => switchTab("data") },
-  { label: "指令沙箱", icon: "SB", run: () => switchTab("sandbox") },
-  { label: "系统状态", icon: "04", hint: "Alt+4", run: () => switchTab("system") },
-  { label: "素材管理", icon: "04", hint: "Alt+4", run: () => switchTab("materials") },
-  { label: "插件市场", icon: "PL", run: () => { switchTab("plugins"); switchPluginTab("market") } },
-  { label: "群管理", icon: "05", hint: "Alt+5", run: () => switchTab("groups") },
-  { label: "QQ 开放平台", icon: "06", hint: "Alt+6", run: () => switchTab("qq") },
-  { label: "菜单 / 面板", icon: "07", hint: "Alt+7", run: () => switchTab("menu") },
+  { label: "群管理", icon: "02", hint: "Alt+2", run: () => switchTab("groups") },
+  { label: "群聊", icon: "03", hint: "Alt+3", run: () => switchTab("chat") },
+  { label: "菜单 / 面板", icon: "04", hint: "Alt+4", run: () => switchTab("menu") },
+  { label: "素材管理", icon: "05", hint: "Alt+5", run: () => switchTab("materials") },
+  { label: "插件市场", icon: "PL", hint: "Alt+6", run: () => { switchTab("plugins"); switchPluginTab("market") } },
+  { label: "指令沙箱", icon: "SB", hint: "Alt+7", run: () => switchTab("sandbox") },
+  { label: "数据文件", icon: "DB", hint: "Alt+8", run: () => switchTab("data") },
+  { label: "运行日志", icon: "09", hint: "Alt+9", run: () => switchTab("logs") },
+  { label: "配置中心", icon: "CF", run: () => switchTab("config") },
+  { label: "系统状态", icon: "ST", run: () => switchTab("system") },
+  { label: "QQ 开放平台", icon: "QQ", run: () => switchTab("qq") },
   { label: "刷新运营数据", icon: "R", run: () => { switchTab("stats"); loadStats(state.range, $("#start").value, $("#end").value) } },
   { label: "切换深色 / 浅色主题", icon: "T", run: () => paintTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark") },
   { label: "保存当前配置", icon: "S", hint: "Ctrl+S", run: () => { switchTab("config"); $("#cfgSave").click() } },
@@ -3553,15 +3556,15 @@ function renderLocalPlugins() {
           <div class="plugin-local-name">${esc(item.name)} ${item.isAdapter ? '<span class="plugin-badge builtin">当前适配器</span>' : ""}</div>
           <div class="plugin-local-desc">${esc(item.description || "（未声明 dsc / description）")}</div>
         </td>
-        <td><span class="pill">${esc(item.typeLabel || item.type)}</span></td>
+        <td><span class="pill">${esc(item.typeLabel || item.type)}</span>${item.isExample ? ' <span class="plugin-badge example">example</span>' : ""}</td>
         <td>${item.version ? `v${esc(item.version)}` : '<span class="faint">—</span>'}${item.author ? `<div class="muted" style="font-size:11px">${esc(item.author)}</div>` : ""}</td>
         <td><div class="plugin-local-path">${esc(item.path)}</div></td>
         <td class="muted">${item.size ? fmtBytes(item.size) : "—"}<div style="font-size:10px">${esc(pluginTime(item.mtime))}</div></td>
         <td>
           <div class="plugin-actions">
             ${item.canPublish
-              ? `<button class="ghost" data-plugin-publish="${esc(item.path)}">发布到市场</button>`
-              : `<button class="ghost" disabled title="市场暂只支持单文件 .js 插件">发布到市场</button>`}
+              ? `<button class="ghost" data-plugin-publish="${esc(item.path)}">提交 PR</button>`
+              : `<button class="ghost" disabled title="市场暂只支持单文件 .js 插件">提交 PR</button>`}
           </div>
         </td>
       </tr>`).join("")}</tbody>`
@@ -3579,67 +3582,111 @@ async function loadLocalPlugins() {
   }
 }
 
+function renderPluginSources() {
+  const el = $("#pluginSources")
+  if (!el) return
+  const sources = state.pluginSources || []
+  if (!sources.length) {
+    el.innerHTML = `<span class="plugin-source-empty">${state.pluginMarketFromCache ? "使用缓存目录" : "本地内置模式"}</span>`
+    return
+  }
+  const ok = sources.filter(source => source.ok).length
+  el.innerHTML = `<span class="plugin-source-label">镜像源</span>${sources
+    .map(source => {
+      const detail = source.ok ? `${source.latencyMs}ms` : "离线"
+      return `<span class="plugin-source ${source.ok ? "ok" : "fail"}" title="${esc(source.error || source.note || source.base || "")}"><i></i>${esc(source.name)} · ${detail}</span>`
+    })
+    .join("")}<span class="plugin-source-summary">${ok}/${sources.length} 可用${state.pluginMarketFromCache ? " · 缓存" : ""}</span>`
+}
+
 function renderMarketPlugins() {
+  renderPluginSources()
   const list = state.pluginMarket || []
-  $("#pluginMarketSummary").textContent = `市场共 ${state.pluginMarketTotal || list.length} 个插件，当前显示 ${list.length} 个；安装目录 plugins/example/`
+  const sources = state.pluginSources || []
+  const sourceOk = sources.filter(source => source.ok).length
+  const sourceText = sources.length ? ` · 镜像 ${sourceOk}/${sources.length} 可用` : ""
+  const cacheText = state.pluginMarketFromCache ? " · 使用缓存" : ""
+  $("#pluginMarketSummary").textContent = `市场共 ${state.pluginMarketTotal || list.length} 个插件，当前显示 ${list.length} 个${sourceText}${cacheText}；安装目录 plugins/example/`
   if (!list.length) {
     $("#pluginMarketList").innerHTML = `<div class="plugin-market-empty">没有找到匹配的插件${state.pluginMarketQuery ? `：${esc(state.pluginMarketQuery)}` : ""}</div>`
     return
   }
-  $("#pluginMarketList").innerHTML = list.map(item => {
-    const installed = item.installed && item.installedSame
-    const canOverwrite = item.installed && !item.installedSame
-    const status = item.broken
-      ? '<span class="plugin-badge overwrite">文件缺失</span>'
-      : installed
-        ? '<span class="plugin-badge installed">已安装</span>'
-        : canOverwrite
-          ? '<span class="plugin-badge overwrite">可覆盖</span>'
-          : '<span class="plugin-badge uninstalled">未安装</span>'
-    const installButton = item.broken
-      ? `<button class="ghost" disabled>文件缺失</button>`
-      : installed
-        ? `<button class="ghost" disabled>已安装</button>`
-        : canOverwrite
-          ? `<button class="ghost" data-plugin-install="${esc(item.id)}" data-overwrite="1">覆盖安装</button>`
-          : `<button data-plugin-install="${esc(item.id)}">安装</button>`
-    const tags = (item.tags || []).map(tag => `<span class="plugin-tag">${esc(tag)}</span>`).join("")
-    return `
+  $("#pluginMarketList").innerHTML = list
+    .map(item => {
+      const installed = item.installed && item.installedSame
+      const canOverwrite = item.installed && !item.installedSame
+      const status = item.broken
+        ? '<span class="plugin-badge overwrite">文件缺失</span>'
+        : installed
+          ? '<span class="plugin-badge installed">已安装</span>'
+          : canOverwrite
+            ? '<span class="plugin-badge overwrite">可覆盖</span>'
+            : '<span class="plugin-badge uninstalled">未安装</span>'
+      const installButton = item.broken
+        ? `<button class="ghost" disabled>文件缺失</button>`
+        : installed
+          ? `<button class="ghost" disabled>已安装</button>`
+          : canOverwrite
+            ? `<button class="ghost" data-plugin-install="${esc(item.id)}" data-overwrite="1">覆盖安装</button>`
+            : `<button data-plugin-install="${esc(item.id)}">安装</button>`
+      const tags = (item.tags || []).map(tag => `<span class="plugin-tag">${esc(tag)}</span>`).join("")
+      const sourceClass =
+        item.source === "builtin"
+          ? "builtin"
+          : item.source === "official"
+            ? "official"
+            : item.source === "remote"
+              ? "remote"
+              : "published"
+      return `
       <div class="card plugin-card">
         <div class="plugin-card-head">
-          <div>
-            <div class="plugin-card-name">${esc(item.name)}</div>
-            <div class="plugin-card-sub">${esc(item.author || "匿名")}${item.version ? ` · v${esc(item.version)}` : ""}</div>
+          <div class="plugin-card-title">
+            <div class="plugin-card-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 3.5 7v10L12 21.5 20.5 17V7L12 2.5Z"></path><path d="m3.5 7 8.5 4.7L20.5 7"></path><path d="M12 11.7v9.8"></path></svg>
+            </div>
+            <div>
+              <div class="plugin-card-name">${esc(item.name)}</div>
+              <div class="plugin-card-sub">${esc(item.author || "匿名")}${item.version ? ` · v${esc(item.version)}` : ""}</div>
+            </div>
           </div>
           <div class="plugin-badges">
-            <span class="plugin-badge ${item.source === "builtin" ? "builtin" : "published"}">${esc(item.sourceLabel || (item.source === "builtin" ? "内置" : "已发布"))}</span>
+            <span class="plugin-badge ${sourceClass}">${esc(item.sourceLabel || "官方")}</span>
             ${status}
           </div>
         </div>
         <div class="plugin-card-desc">${esc(item.description || "（没有简介）")}</div>
         ${tags ? `<div class="plugin-tags">${tags}</div>` : ""}
         <div class="plugin-card-meta">
+          <span>来源：${esc(item.sourceName || item.sourceLabel || "—")}</span>
           <span>文件：${esc(item.filename || "—")}</span>
           <span>大小：${item.size ? fmtBytes(item.size) : "—"} · 更新：${esc(pluginTime(item.updatedAt))}</span>
           <span>安装到：${esc(item.path || `plugins/example/${item.filename}`)}</span>
         </div>
         <div class="plugin-card-foot">
-          <span class="muted" style="font-size:10px">${item.broken ? "市场文件缺失，无法安装" : "安装后由 TRSS 热加载"}</span>
+          <span class="muted" style="font-size:10px">${item.broken ? "市场文件缺失，无法安装" : item.remote ? "从市场镜像下载，安装后由 TRSS 热加载" : "安装后由 TRSS 热加载"}</span>
           <div class="plugin-card-actions">${installButton}</div>
         </div>
       </div>`
-  }).join("")
+    })
+    .join("")
 }
 
-async function loadMarketPlugins() {
+async function loadMarketPlugins(force = false) {
   const q = $("#pluginMarketSearch")?.value.trim() || ""
   try {
-    const data = await api("/api/plugins/market?q=" + encodeURIComponent(q))
+    const data = await api("/api/plugins/market?q=" + encodeURIComponent(q) + (force ? "&refresh=1" : ""))
     state.pluginMarket = data.plugins || []
     state.pluginMarketTotal = data.total || state.pluginMarket.length
     state.pluginMarketQuery = q
     state.pluginMarketLoaded = true
+    state.pluginSources = data.sources || []
+    state.pluginRepo = data.repo || state.pluginRepo
+    state.pluginMarketFromCache = !!data.fromCache
+    state.pluginMarketCacheAt = data.cacheAt || 0
+    state.pluginMarketRemoteUpdatedAt = data.remoteUpdatedAt || 0
     renderMarketPlugins()
+    if (force) toast("镜像源已刷新")
   } catch (e) {
     toast(e.message, true)
   }
@@ -3710,18 +3757,65 @@ function fillPublishLocalOptions() {
   if (current && [...select.options].some(option => option.value === current)) select.value = current
 }
 
+function renderPluginPrResult(data) {
+  const errors = data.errors || []
+  const warnings = data.warnings || []
+  const errorBox = $("#pluginPrErrors")
+  if (errors.length || warnings.length) {
+    errorBox.classList.remove("hide")
+    errorBox.classList.toggle("warn-only", !errors.length && warnings.length > 0)
+    errorBox.innerHTML = [
+      errors.length
+        ? `<div class="plugin-pr-error-title">需要修正</div><ul>${errors.map(item => `<li>${esc(item)}</li>`).join("")}</ul>`
+        : "",
+      warnings.length
+        ? `<div class="plugin-pr-warn-title">提醒</div><ul>${warnings.map(item => `<li>${esc(item)}</li>`).join("")}</ul>`
+        : "",
+    ].join("")
+  } else {
+    errorBox.classList.add("hide")
+    errorBox.innerHTML = ""
+  }
+  const result = $("#pluginPrResult")
+  if (!data.ok) {
+    result.classList.add("hide")
+    return
+  }
+  const repo = data.repo?.github || "https://github.com/XingYunStar/qq-official-bot-plugin"
+  const gitee = data.repo?.gitee || "https://gitee.com/XingYunStar/qq-official-bot-plugin"
+  const branch = data.branch || "main"
+  const filename = data.plugin?.filename || data.catalogEntry?.filename || "plugin.js"
+  const filePath = `market/plugins/${filename}`
+  $("#pluginPrFile").textContent = filePath
+  $("#pluginPrCatalog").textContent = JSON.stringify(data.catalogEntry, null, 2)
+  const newFile = $("#pluginPrNewFile")
+  newFile.href = `${repo}/new/${encodeURIComponent(branch)}/${filePath.split("/").map(encodeURIComponent).join("/")}`
+  const editCatalog = $("#pluginPrEditCatalog")
+  editCatalog.href = `${repo}/edit/${encodeURIComponent(branch)}/market/catalog.json`
+  const giteeLink = $("#pluginPrGitee")
+  if (giteeLink) giteeLink.href = gitee
+  result.classList.remove("hide")
+}
+
 async function loadPublishLocal(path) {
   if (!path) return
   try {
     const data = await api("/api/plugins/local/read?path=" + encodeURIComponent(path))
     const meta = data.meta || {}
-    $("#pluginPubName").value = meta.name || String(data.filename || "").replace(/\.js$/i, "")
+    const filename = data.filename || ""
+    $("#pluginPubName").value = meta.name || filename.replace(/\.js$/i, "")
+    $("#pluginPubId").value = filename.replace(/\.js$/i, "")
     $("#pluginPubDesc").value = meta.dsc || ""
     $("#pluginPubAuthor").value = meta.author || ""
     $("#pluginPubVersion").value = meta.version || "1.0.0"
-    $("#pluginPubFilename").value = data.filename || ""
+    $("#pluginPubTags").value = (meta.tags || []).join(", ")
+    $("#pluginPubFilename").value = filename
     $("#pluginPubCode").value = data.content || ""
     $("#pluginPubMsg").textContent = `已载入 ${data.path}`
+    $("#pluginPrResult").classList.add("hide")
+    $("#pluginPrErrors").classList.add("hide")
+    $("#pluginPrErrors").innerHTML = ""
+    state.pluginPrResult = null
   } catch (e) {
     $("#pluginPubMsg").textContent = e.message
   }
@@ -3731,6 +3825,7 @@ async function openPublishModal(prefill = {}) {
   $("#pluginPublishModal").classList.remove("hide")
   $("#pluginPubMsg").textContent = ""
   $("#pluginPubName").value = ""
+  $("#pluginPubId").value = ""
   $("#pluginPubDesc").value = ""
   $("#pluginPubAuthor").value = ""
   $("#pluginPubVersion").value = "1.0.0"
@@ -3738,6 +3833,11 @@ async function openPublishModal(prefill = {}) {
   $("#pluginPubTags").value = ""
   $("#pluginPubCode").value = ""
   $("#pluginPubFile").value = ""
+  $("#pluginPrResult").classList.add("hide")
+  $("#pluginPrErrors").classList.add("hide")
+  $("#pluginPrErrors").innerHTML = ""
+  state.pluginPrResult = null
+  $("#pluginPubSubmit").disabled = false
   if (!state.pluginLocalLoaded) await loadLocalPlugins()
   fillPublishLocalOptions()
   if (prefill.path) {
@@ -3752,7 +3852,7 @@ $("#pluginTabs")?.querySelectorAll("button").forEach(btn => {
   btn.onclick = () => switchPluginTab(btn.dataset.pluginTab)
 })
 $("#pluginLocalRefresh").onclick = () => loadLocalPlugins()
-$("#pluginMarketRefresh").onclick = () => loadMarketPlugins()
+$("#pluginMarketRefresh").onclick = () => loadMarketPlugins(true)
 $("#pluginTutorialBtn").onclick = () => switchPluginTab("tutorial")
 $("#pluginTutorialBack").onclick = () => switchPluginTab("market")
 $("#pluginPublishBtn").onclick = () => openPublishModal()
@@ -3779,6 +3879,10 @@ $("#pluginPubFile").onchange = async e => {
   $("#pluginPubCode").value = text
   if (!$("#pluginPubFilename").value) $("#pluginPubFilename").value = file.name
   if (!$("#pluginPubName").value) $("#pluginPubName").value = file.name.replace(/\.js$/i, "")
+  if (!$("#pluginPubId").value) $("#pluginPubId").value = file.name.replace(/\.js$/i, "")
+  $("#pluginPrResult").classList.add("hide")
+  $("#pluginPrErrors").classList.add("hide")
+  state.pluginPrResult = null
   $("#pluginPubMsg").textContent = `已读取 ${file.name}（${fmtBytes(file.size)}）`
 }
 $("#pluginPubSubmit").onclick = async () => {
@@ -3789,12 +3893,13 @@ $("#pluginPubSubmit").onclick = async () => {
   if (!filename) return ($("#pluginPubMsg").textContent = "请填写安装文件名，例如 my-plugin.js")
   if (!content.trim()) return ($("#pluginPubMsg").textContent = "请粘贴插件代码或选择 .js 文件")
   $("#pluginPubSubmit").disabled = true
-  $("#pluginPubMsg").textContent = "发布中…"
+  $("#pluginPubMsg").textContent = "正在校验插件格式…"
   try {
-    const data = await api("/api/plugins/market/publish", {
+    const data = await api("/api/plugins/market/validate", {
       method: "POST",
       body: JSON.stringify({
         name,
+        id: $("#pluginPubId").value.trim(),
         description: $("#pluginPubDesc").value,
         author: $("#pluginPubAuthor").value,
         version: $("#pluginPubVersion").value,
@@ -3803,24 +3908,58 @@ $("#pluginPubSubmit").onclick = async () => {
         content,
       }),
     })
-    if (data.existing) {
-      toast("市场中已存在相同内容的插件")
-    } else {
-      const warning = data.warnings?.length ? `；${data.warnings.join("；")}` : ""
-      toast(`已发布到插件市场${warning}`)
+    state.pluginPrResult = data
+    renderPluginPrResult(data)
+    if (!data.ok) {
+      $("#pluginPubMsg").textContent = "校验未通过，请修正后再提交 PR。"
+      toast("插件校验未通过", true)
+      return
     }
-    $("#pluginPublishModal").classList.add("hide")
-    $("#pluginMarketSearch").value = ""
-    state.pluginMarketQuery = ""
-    state.pluginMarketLoaded = false
-    await loadMarketPlugins()
-    switchPluginTab("market")
+    $("#pluginPubMsg").textContent = "校验通过；可以提交 PR。"
+    toast("校验通过，已生成 PR 文件")
   } catch (e) {
     $("#pluginPubMsg").textContent = e.message
     toast(e.message, true)
   } finally {
     $("#pluginPubSubmit").disabled = false
   }
+}
+$("#pluginPrDownload").onclick = () => {
+  const result = state.pluginPrResult
+  if (!result?.plugin?.content) return
+  const blob = new Blob([result.plugin.content], { type: "text/javascript;charset=utf-8" })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  a.href = url
+  a.download = result.plugin.filename || "plugin.js"
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+$("#pluginPrCopyFile").onclick = () => {
+  const content = state.pluginPrResult?.plugin?.content
+  if (content) copyText(content)
+}
+$("#pluginPrCopyCatalog").onclick = () => {
+  const entry = state.pluginPrResult?.catalogEntry
+  if (entry) copyText(JSON.stringify(entry, null, 2))
+}
+$("#pluginPrCopySteps").onclick = () => {
+  const result = state.pluginPrResult
+  if (!result) return
+  const entry = result.catalogEntry || {}
+  const filename = result.plugin?.filename || entry.filename || "plugin.js"
+  copyText(`插件市场 PR：${entry.name || filename}
+
+1. 将插件文件放到 market/plugins/${filename}
+2. 将 catalog.json 条目加入 market/catalog.json（或运行 node scripts/build-market-catalog.mjs）
+3. 提交 PR 到 main 分支
+4. GitHub Action 会自动校验并合并格式合规的 PR
+
+插件 ID：${entry.id || "—"}
+版本：${entry.version || "—"}
+文件：market/plugins/${filename}`)
 }
 document.addEventListener("click", e => {
   const installBtn = e.target.closest("[data-plugin-install]")

@@ -1287,6 +1287,9 @@ export class QQBotGroupAdmin extends plugin {
     super({
       name: "QQBot 群管",
       dsc: "QQBot 群管：禁言/撤回/入群申请/欢迎/违禁词",
+      version: "1.1.0",
+      author: "XingYunStar",
+      tags: ["群管", "禁言", "解禁", "入群申请", "违禁词", "QQBot"],
       event: "message",
       rule: [
         { reg: "^[/#]?群管(?:功能|菜单|帮助)?$", fnc: "help" },

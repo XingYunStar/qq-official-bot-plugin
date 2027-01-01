@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "test": "node test/run.mjs",
-    "test:market": "node test/plugin-market.test.mjs"
+    "test:market": "node test/plugin-market.test.mjs",
+    "market:build": "node scripts/build-market-catalog.mjs",
+    "market:validate": "node scripts/validate-market-pr.mjs"
   },
   "author": "XingYunStar",
   "contributors": [

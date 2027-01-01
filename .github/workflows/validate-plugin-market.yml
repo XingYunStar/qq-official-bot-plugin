@@ -1,0 +1,172 @@
+name: Validate Plugin Market PR
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+    branches: [main, dev]
+    paths:
+      - "market/**"
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: plugin-market-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 1
+
+      - name: Fetch PR files
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs')
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.payload.pull_request.number,
+              per_page: 100,
+            })
+            const out = []
+            for (const file of files) {
+              if (file.status === 'removed') {
+                out.push({
+                  path: file.filename,
+                  status: 'removed',
+                  previous_path: file.previous_filename || '',
+                })
+                continue
+              }
+              const blob = await github.rest.git.getBlob({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                file_sha: file.sha,
+              })
+              out.push({
+                path: file.filename,
+                status: file.status,
+                previous_path: file.previous_filename || '',
+                content: Buffer.from(blob.data.content, blob.data.encoding || 'base64').toString('utf8'),
+              })
+            }
+            fs.writeFileSync('pr-files.json', JSON.stringify({ files: out }, null, 2))
+            core.info(`Fetched ${out.length} changed files`)
+
+      - name: Validate market
+        id: validate
+        shell: bash
+        run: |
+          set +e
+          node scripts/validate-market-pr.mjs --changed-json pr-files.json --json > validation.json 2> validation.err
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "validation exit code: $code"
+          cat validation.err || true
+          cat validation.json || true
+          exit 0
+
+      - name: Comment and auto-merge
+        if: always()
+        uses: actions/github-script@v7
+        env:
+          VALIDATION_CODE: ${{ steps.validate.outputs.code }}
+        with:
+          script: |
+            const fs = require('fs')
+            const pr = context.payload.pull_request
+            let result = null
+            try {
+              result = JSON.parse(fs.readFileSync('validation.json', 'utf8'))
+            } catch {}
+            const ok = !!(result && result.ok && process.env.VALIDATION_CODE === '0')
+            const lines = []
+            lines.push(ok ? '## ✅ 插件市场 PR 校验通过' : '## ❌ 插件市场 PR 校验失败')
+            if (!result) {
+              lines.push('')
+              lines.push('校验脚本没有返回结果，请查看 Actions 日志。')
+            } else {
+              if (result.summary) {
+                lines.push('')
+                lines.push(`- 插件总数：${result.summary.pluginCount}`)
+                lines.push(`- 本次变更：${result.summary.changedCount}`)
+                lines.push(`- 本次插件文件变更：${result.summary.changedPluginCount}`)
+              }
+              if (result.errors?.length) {
+                lines.push('', '### 错误', ...result.errors.slice(0, 30).map(error => `- ${error}`))
+                if (result.errors.length > 30) lines.push(`- …还有 ${result.errors.length - 30} 条`)
+              }
+              if (result.warnings?.length) {
+                lines.push('', '### 警告', ...result.warnings.slice(0, 20).map(warning => `- ${warning}`))
+                if (result.warnings.length > 20) lines.push(`- …还有 ${result.warnings.length - 20} 条`)
+              }
+            }
+            if (!ok) {
+              lines.push('', '请按 `market/README.md` 修改后重新推送；格式合规后会自动合并。')
+            }
+
+            let mergeStatus = ''
+            if (ok) {
+              if (pr.draft) {
+                mergeStatus = 'PR 目前是 Draft；标记为 Ready 后会自动合并。'
+              } else if (pr.state !== 'open') {
+                mergeStatus = 'PR 不是打开状态，跳过自动合并。'
+              } else {
+                try {
+                  const current = await github.rest.pulls.get({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    pull_number: pr.number,
+                  })
+                  if (current.data.head.sha !== pr.head.sha) {
+                    mergeStatus = 'PR 在本次校验后又有新提交，跳过合并；新的校验会自动运行。'
+                  } else {
+                    try {
+                      await github.graphql(
+                        `mutation($id: ID!, $method: PullRequestMergeMethod!) {
+                          enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method }) {
+                            pullRequest { id }
+                          }
+                        }`,
+                        { id: pr.node_id, method: 'SQUASH' }
+                      )
+                      mergeStatus = '已开启自动合并（Squash）。'
+                    } catch (autoErr) {
+                      core.warning(`开启自动合并失败：${autoErr.message}`)
+                      try {
+                        await github.rest.pulls.merge({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          pull_number: pr.number,
+                          merge_method: 'squash',
+                        })
+                        mergeStatus = '自动合并成功。'
+                      } catch (mergeErr) {
+                        mergeStatus = `自动合并失败：${mergeErr.message}。请检查仓库的 Allow auto-merge 和分支保护设置。`
+                        core.warning(mergeStatus)
+                      }
+                    }
+                  }
+                } catch (err) {
+                  mergeStatus = `检查 PR 状态失败：${err.message}`
+                  core.warning(mergeStatus)
+                }
+              }
+              if (mergeStatus) lines.push('', `> ${mergeStatus}`)
+            }
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number,
+              body: lines.join('\n'),
+            })

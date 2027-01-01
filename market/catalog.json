@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "updatedAt": 1798779235544,
+  "plugins": [
+    {
+      "id": "qqbot-group-admin",
+      "name": "QQBot 群管",
+      "description": "独立群管插件：禁言/解禁、撤回、入群申请、进群欢迎/退群欢送、违禁词检测；支持乱序中文时长、自动审批、带声调拼音列表。",
+      "author": "XingYunStar",
+      "version": "1.1.0",
+      "tags": [
+        "群管",
+        "禁言",
+        "解禁",
+        "入群申请",
+        "违禁词",
+        "QQBot"
+      ],
+      "filename": "qqbot-group-admin.js",
+      "file": "market/plugins/qqbot-group-admin.js",
+      "homepage": "",
+      "size": 81260,
+      "sha256": "abbe4b23c484e9bd979f11a0a5a37248dfb9fcc85135328e8f66ad130e1cae2d",
+      "source": "official",
+      "createdAt": 1798778355208,
+      "updatedAt": 1798779235544
+    }
+  ]
+}

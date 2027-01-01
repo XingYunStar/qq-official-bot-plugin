@@ -20,11 +20,24 @@
 ### 插件页面 / 插件市场
 
 - WebUI 新增「插件」页面：本地插件、插件市场、开发教程
-- 本地插件扫描 `plugins/` 与 `plugins/example/*.js`；市场支持搜索、安装到 `plugins/example/`、发布单文件插件
-- 市场数据保存在 `data/QQBot/plugin-market/`，相同 SHA-256 内容去重
+- 本地插件扫描 `plugins/` 与 `plugins/example/*.js`；市场支持搜索、安装到 `plugins/example/`
+- 插件市场改为远程市场：数据在仓库 `market/`，同时托管 GitHub / Gitee，WebUI 从 Gitee、GitHub Raw、jsDelivr、Gcore、ghproxy.net、gh-proxy.com 拉取
+- WebUI 显示镜像源连通状态/延迟，远程源失败时使用缓存或本地内置插件回退；安装时校验 `sha256`
+- 上传插件改为 PR：`scripts/build-market-catalog.mjs` 生成索引，`scripts/validate-market-pr.mjs` 校验
+- 新增 GitHub Action `validate-plugin-market.yml`：只读取 PR 文件做静态校验，格式合规后自动合并（Squash）
+- 新增 Gitee 镜像工作流 `mirror-to-gitee.yml`（需要 `GITEE_TOKEN` secret）
+- WebUI「提交 PR」助手：校验插件、生成插件文件/catalog 条目、下载/复制、GitHub 链接
+- 新增 `market/catalog.json`、`market/sources.json`、`market/schema.json`、`market/README.md`
 - 新增完整教程 `docs/qqbot-plugin-tutorial.md`（TRSS-Yunzai + QQ 官方机器人）
-- 新增 `test/plugin-market.test.mjs` 和 `npm run test:market`（19 条断言）
+- 新增 `test/plugin-market.test.mjs` 和 `npm run test:market`（21 条断言）
 - 内置独立插件 QQBot 群管（`market/plugins/qqbot-group-admin.js`），不是适配器内置功能
+
+### WebUI 视觉刷新
+
+- 侧栏按「工作台 / 开发 / 诊断 / 账号」分组，重排导航顺序，新增分组标签
+- 统一低饱和配色、卡片/表格/弹窗/登录页/输入框/按钮样式，减少霓虹渐变与发光
+- 插件市场卡片新增图标、来源、镜像源状态条；PR 结果面板与错误/警告提示
+- 新增 `webui/theme.css`，保留原有功能与页面结构
 
 ### QQBot 群管插件（插件市场内置）
 

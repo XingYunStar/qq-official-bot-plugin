@@ -11,17 +11,54 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import crypto from "node:crypto"
+import { validateCatalogEntry, validatePluginFile } from "../scripts/market-lib.mjs"
 
 const PLUGINS_ROOT = path.join("plugins")
 const EXAMPLE_DIR = path.join(PLUGINS_ROOT, "example")
 const MARKET_ROOT = path.join("data", "QQBot", "plugin-market")
 const MARKET_PLUGINS_DIR = path.join(MARKET_ROOT, "plugins")
 const MARKET_CATALOG = path.join(MARKET_ROOT, "catalog.json")
+const REPO_MARKET_DIR = path.join(import.meta.dirname, "..", "market")
+const SOURCES_FILE = path.join(REPO_MARKET_DIR, "sources.json")
 const TUTORIAL_FILE = path.join(import.meta.dirname, "..", "docs", "qqbot-plugin-tutorial.md")
-const BUILTIN_SOURCE = path.join(import.meta.dirname, "..", "market", "plugins", "qqbot-group-admin.js")
+const BUILTIN_SOURCE = path.join(REPO_MARKET_DIR, "plugins", "qqbot-group-admin.js")
+const REMOTE_CACHE_FILE = path.join(MARKET_ROOT, "remote-cache.json")
+const REMOTE_TTL = 5 * 60 * 1000
 
 const MAX_PLUGIN_BYTES = 2 * 1024 * 1024
 const MAX_LOCAL_SCAN_BYTES = 256 * 1024
+
+const DEFAULT_REPO = {
+  github: "https://github.com/XingYunStar/qq-official-bot-plugin",
+  gitee: "https://gitee.com/XingYunStar/qq-official-bot-plugin",
+  branch: "main",
+}
+const DEFAULT_SOURCES = [
+  {
+    id: "gitee",
+    name: "Gitee 镜像",
+    type: "gitee",
+    base: "https://gitee.com/XingYunStar/qq-official-bot-plugin/raw/main/",
+    priority: 10,
+    timeoutMs: 5000,
+  },
+  {
+    id: "github",
+    name: "GitHub Raw",
+    type: "github",
+    base: "https://raw.githubusercontent.com/XingYunStar/qq-official-bot-plugin/main/",
+    priority: 20,
+    timeoutMs: 3000,
+  },
+  {
+    id: "jsdelivr",
+    name: "jsDelivr",
+    type: "mirror",
+    base: "https://cdn.jsdelivr.net/gh/XingYunStar/qq-official-bot-plugin@main/",
+    priority: 30,
+    timeoutMs: 5000,
+  },
+]
 
 const BUILTIN_PLUGIN = {
   id: "qqbot-group-admin",
@@ -94,6 +131,10 @@ function normalizeTags(value) {
 function normalizeEntry(raw = {}) {
   const filename = safePluginFilename(raw.filename || `${raw.id || "plugin"}.js`)
   const id = safeId(raw.id || filename.replace(/\.js$/i, ""))
+  const source = ["official", "builtin", "published", "remote"].includes(raw.source) ? raw.source : "official"
+  const file = String(raw.file || `market/plugins/${filename}`)
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
   return {
     id,
     name: cleanText(raw.name || filename.replace(/\.js$/i, ""), 80),
@@ -102,10 +143,11 @@ function normalizeEntry(raw = {}) {
     version: cleanText(raw.version || "1.0.0", 30),
     tags: normalizeTags(raw.tags),
     filename,
+    file,
     homepage: cleanText(raw.homepage || "", 300),
     size: Number(raw.size) || 0,
     sha256: String(raw.sha256 || ""),
-    source: raw.source === "builtin" ? "builtin" : "published",
+    source,
     createdAt: Number(raw.createdAt) || 0,
     updatedAt: Number(raw.updatedAt) || 0,
   }
@@ -131,6 +173,224 @@ async function writeCatalog(catalog) {
   return data
 }
 
+let remoteCache = null
+let remotePromise = null
+
+async function readSources() {
+  const raw = await readJson(process.env.QQBOT_MARKET_SOURCES_FILE || SOURCES_FILE, null)
+  const repo = { ...DEFAULT_REPO, ...(raw?.repo || {}) }
+  const branch = cleanText(repo.branch || "main", 40) || "main"
+  const list = Array.isArray(raw?.sources) && raw.sources.length ? raw.sources : DEFAULT_SOURCES
+  const sources = list
+    .filter(Boolean)
+    .map((source, index) => ({
+      id: cleanText(source.id || `source-${index + 1}`, 40),
+      name: cleanText(source.name || source.id || `源 ${index + 1}`, 60),
+      type: cleanText(source.type || "mirror", 20),
+      base: `${String(source.base || "").replace(/\/+$/, "")}/`,
+      priority: Number(source.priority) || (index + 1) * 10,
+      timeoutMs: Number(source.timeoutMs) || 6000,
+      note: cleanText(source.note || "", 120),
+      enabled: source.enabled !== false,
+    }))
+    .filter(source => source.base !== "/" && source.enabled)
+    .sort((a, b) => a.priority - b.priority)
+  return { repo, branch, sources, testedAt: raw?.testedAt || "" }
+}
+
+async function fetchText(url, timeoutMs = 6000) {
+  if (typeof fetch !== "function") throw new Error("当前 Node.js 不支持 fetch")
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      redirect: "follow",
+      headers: { "user-agent": "QQBot-Plugin-Market/1.0" },
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    return await res.text()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function sourceLabel(source) {
+  return { official: "官方", builtin: "内置", published: "已发布", remote: "远程" }[source] || source || "未知"
+}
+
+async function fetchRemoteMarket({ force = false } = {}) {
+  try {
+    await ensurePluginMarket()
+  } catch {}
+  if (process.env.QQBOT_MARKET_OFFLINE === "1" && !force) {
+    const { repo, branch } = await readSources()
+    const localCatalog = await readCatalog().catch(() => ({ plugins: [] }))
+    return {
+      entries: localCatalog.plugins.map(entry => ({
+        ...entry,
+        source: entry.source === "builtin" ? "builtin" : entry.source,
+        sourceId: "local",
+        sourceName: entry.source === "builtin" ? "本地内置" : "本地发布",
+        sourceType: "local",
+        sourceBase: "",
+        sourcePriority: 999,
+        remote: false,
+      })),
+      sources: [],
+      repo,
+      branch,
+      updatedAt: 0,
+      fromCache: false,
+      cacheAt: Date.now(),
+      offline: true,
+    }
+  }
+  if (!force && remoteCache && Date.now() - remoteCache.at < REMOTE_TTL) return remoteCache.data
+  if (!force && remotePromise) return remotePromise
+  remotePromise = (async () => {
+    const { repo, branch, sources } = await readSources()
+    const results = await Promise.all(
+      sources.map(async source => {
+        const started = Date.now()
+        try {
+          const text = await fetchText(`${source.base}market/catalog.json`, source.timeoutMs)
+          const raw = JSON.parse(text)
+          if (!raw || raw.version !== 1 || !Array.isArray(raw.plugins))
+            throw new Error("catalog.json 格式错误")
+          const entries = raw.plugins.filter(Boolean).map(entry => {
+            const normalized = normalizeEntry(entry)
+            return {
+              ...normalized,
+              file: normalized.file || `market/plugins/${normalized.filename}`,
+              source: normalized.source === "builtin" ? "official" : normalized.source,
+              sourceId: source.id,
+              sourceName: source.name,
+              sourceType: source.type,
+              sourceBase: source.base,
+              sourcePriority: source.priority,
+              remote: true,
+            }
+          })
+          return {
+            source,
+            ok: true,
+            latencyMs: Date.now() - started,
+            entries,
+            updatedAt: Number(raw.updatedAt) || 0,
+          }
+        } catch (err) {
+          return {
+            source,
+            ok: false,
+            latencyMs: Date.now() - started,
+            entries: [],
+            error: String(err?.message || err),
+          }
+        }
+      }),
+    )
+
+    const sourceStatus = results.map(result => ({
+      id: result.source.id,
+      name: result.source.name,
+      type: result.source.type,
+      base: result.source.base,
+      priority: result.source.priority,
+      note: result.source.note,
+      ok: result.ok,
+      latencyMs: result.latencyMs,
+      pluginCount: result.entries.length,
+      error: result.error || "",
+    }))
+
+    const merged = new Map()
+    const successes = results.filter(result => result.ok).sort((a, b) => a.source.priority - b.source.priority)
+    for (const result of successes) {
+      for (const entry of result.entries) {
+        const existing = merged.get(entry.id)
+        if (!existing || (Number(entry.updatedAt) || 0) > (Number(existing.updatedAt) || 0))
+          merged.set(entry.id, entry)
+      }
+    }
+
+    const localCatalog = await readCatalog().catch(() => ({ plugins: [] }))
+    for (const local of localCatalog.plugins) {
+      if (merged.has(local.id)) continue
+      merged.set(local.id, {
+        ...local,
+        source: local.source === "builtin" ? "builtin" : local.source,
+        sourceId: "local",
+        sourceName: local.source === "builtin" ? "本地内置" : "本地发布",
+        sourceType: "local",
+        sourceBase: "",
+        sourcePriority: 999,
+        remote: false,
+      })
+    }
+
+    const data = {
+      entries: [...merged.values()],
+      sources: sourceStatus,
+      repo,
+      branch,
+      updatedAt: successes.length ? Math.max(...successes.map(result => result.updatedAt || 0)) : 0,
+      fromCache: false,
+      cacheAt: Date.now(),
+    }
+
+    if (successes.length) {
+      remoteCache = { at: Date.now(), data }
+      await writeJsonAtomic(REMOTE_CACHE_FILE, { at: data.cacheAt, data }).catch(() => {})
+      return data
+    }
+
+    const cached = await readJson(REMOTE_CACHE_FILE, null)
+    if (cached?.data?.entries?.length) {
+      const dataFromCache = {
+        ...cached.data,
+        sources: sourceStatus,
+        repo,
+        branch,
+        fromCache: true,
+        cacheAt: Number(cached.at) || 0,
+      }
+      remoteCache = { at: Date.now(), data: dataFromCache }
+      return dataFromCache
+    }
+
+    remoteCache = { at: Date.now(), data }
+    return data
+  })().finally(() => {
+    remotePromise = null
+  })
+  return remotePromise
+}
+
+async function fetchRemotePlugin(entry, remote) {
+  const candidates = []
+  const add = source => {
+    if (!source?.base) return
+    const base = source.base.endsWith("/") ? source.base : `${source.base}/`
+    if (!candidates.some(item => item.base === base))
+      candidates.push({ ...source, base, timeoutMs: Math.max(12000, Number(source.timeoutMs) || 0) })
+  }
+  if (entry.sourceBase) add({ id: entry.sourceId, name: entry.sourceName, base: entry.sourceBase })
+  for (const source of (remote.sources || []).filter(item => item.ok).sort((a, b) => a.priority - b.priority))
+    add({ ...source, timeoutMs: 12000 })
+  if (!candidates.length)
+    for (const source of remote.sources || []) add({ ...source, timeoutMs: 12000 })
+
+  for (const source of candidates.slice(0, 4)) {
+    try {
+      const content = await fetchText(`${source.base}${entry.file}`, 12000)
+      if (entry.sha256 && sha256(content) !== entry.sha256) continue
+      return content
+    } catch {}
+  }
+  return null
+}
+
 /** 从插件源码里提取 super({ name, dsc, version, author }) */
 function extractPluginMeta(content, fallbackName = "plugin") {
   const source = String(content || "")
@@ -140,11 +400,16 @@ function extractPluginMeta(content, fallbackName = "plugin") {
     const match = block.match(new RegExp(`\\b${key}\\s*:\\s*(["'\`])([\\s\\S]*?)\\1`))
     return match?.[2]?.trim() || ""
   }
+  const tagsMatch = block.match(/\btags\s*:\s*\[([\s\S]*?)\]/)
+  const tags = tagsMatch
+    ? normalizeTags([...tagsMatch[1].matchAll(/(["'\`])([\s\S]*?)\1/g)].map(match => match[2]))
+    : []
   return {
     name: pick("name") || fallbackName,
     dsc: pick("dsc") || pick("description") || "",
     version: pick("version") || "",
     author: pick("author") || "",
+    tags,
   }
 }
 
@@ -262,7 +527,7 @@ export async function listLocalPlugins() {
       author: cleanText(meta.author || "", 60),
       version: cleanText(meta.version || "", 30),
       type: "example",
-      typeLabel: "单文件（example）",
+      typeLabel: "单文件",
       path: `plugins/example/${entry.name}`,
       entry: `plugins/example/${entry.name}`,
       filename: entry.name,
@@ -414,29 +679,26 @@ async function marketFileFor(entry) {
   return null
 }
 
-export async function listMarketPlugins(query = "") {
+export async function listMarketPlugins(query = "", { force = false } = {}) {
   await ensurePluginMarket()
-  const catalog = await readCatalog()
+  const remote = await fetchRemoteMarket({ force })
   const q = cleanText(query, 200).toLowerCase()
+  const entries = [...(remote.entries || [])].sort((a, b) => {
+    const remoteDiff = Number(!!b.remote) - Number(!!a.remote)
+    if (remoteDiff) return remoteDiff
+    const officialDiff = Number(b.source === "official") - Number(a.source === "official")
+    if (officialDiff) return officialDiff
+    return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0) || a.name.localeCompare(b.name, "zh-CN")
+  })
+  const filtered = entries.filter(entry => {
+    if (!q) return true
+    const haystack = [entry.name, entry.description, entry.author, entry.version, entry.filename, entry.id, ...entry.tags]
+      .join(" ")
+      .toLowerCase()
+    return haystack.includes(q)
+  })
   const items = []
-  for (const entry of catalog.plugins) {
-    if (q) {
-      const haystack = [entry.name, entry.description, entry.author, entry.version, entry.filename, entry.id, ...entry.tags]
-        .join(" ")
-        .toLowerCase()
-      if (!haystack.includes(q)) continue
-    }
-    const marketFile = await marketFileFor(entry)
-    let content = null
-    let marketSha = entry.sha256
-    let size = entry.size
-    if (marketFile) {
-      try {
-        content = await fs.readFile(marketFile, "utf8")
-        marketSha = sha256(content)
-        size = Buffer.byteLength(content)
-      } catch {}
-    }
+  for (const entry of filtered) {
     const target = path.join(EXAMPLE_DIR, safePluginFilename(entry.filename))
     let installed = false
     let installedSame = false
@@ -447,43 +709,67 @@ export async function listMarketPlugins(query = "") {
         installed = true
         installedSize = stat.size
         const installedContent = await fs.readFile(target, "utf8")
-        installedSame = installedContent === content
+        installedSame = !!entry.sha256 && sha256(installedContent) === entry.sha256
       }
     } catch {}
+    let broken = false
+    if (!entry.remote) {
+      const localFile = await marketFileFor(entry)
+      broken = !localFile
+    }
     items.push({
       ...entry,
-      size,
-      sha256: marketSha,
       installed,
       installedSame,
       installedSize,
       path: `plugins/example/${safePluginFilename(entry.filename)}`,
-      broken: !content,
-      sourceLabel: entry.source === "builtin" ? "内置" : "已发布",
+      broken,
+      sourceLabel: sourceLabel(entry.source),
     })
   }
   items.sort((a, b) => {
-    const builtin = Number(b.source === "builtin") - Number(a.source === "builtin")
-    return builtin || (b.updatedAt || 0) - (a.updatedAt || 0) || a.name.localeCompare(b.name, "zh-CN")
+    const remoteDiff = Number(!!b.remote) - Number(!!a.remote)
+    if (remoteDiff) return remoteDiff
+    const officialDiff = Number(b.source === "official") - Number(a.source === "official")
+    if (officialDiff) return officialDiff
+    return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0) || a.name.localeCompare(b.name, "zh-CN")
   })
   return {
     plugins: items,
-    total: catalog.plugins.length,
+    total: entries.length,
     matched: items.length,
     query: q,
     exampleDir: "plugins/example",
     marketDir: "data/QQBot/plugin-market",
+    sources: remote.sources || [],
+    repo: remote.repo || DEFAULT_REPO,
+    branch: remote.branch || "main",
+    fromCache: !!remote.fromCache,
+    cacheAt: remote.cacheAt || 0,
+    remoteUpdatedAt: remote.updatedAt || 0,
   }
 }
 
 export async function installMarketPlugin(id, { overwrite = false } = {}) {
   await ensurePluginMarket()
-  const catalog = await readCatalog()
-  const entry = catalog.plugins.find(item => item.id === id)
+  const remote = await fetchRemoteMarket()
+  const entry = (remote.entries || []).find(item => item.id === id)
   if (!entry) throw new Error("插件不存在")
-  const marketFile = await marketFileFor(entry)
-  if (!marketFile) throw new Error("市场插件文件缺失")
-  const content = await fs.readFile(marketFile, "utf8")
+
+  let content = null
+  if (entry.remote) {
+    content = await fetchRemotePlugin(entry, remote)
+    if (content == null) {
+      const localFile = await marketFileFor(entry)
+      if (localFile) content = await fs.readFile(localFile, "utf8")
+    }
+  } else {
+    const localFile = await marketFileFor(entry)
+    if (localFile) content = await fs.readFile(localFile, "utf8")
+  }
+  if (content == null) throw new Error("无法获取插件文件，请检查市场镜像或网络")
+  if (entry.sha256 && sha256(content) !== entry.sha256) throw new Error("插件文件校验失败（sha256 不匹配）")
+
   const filename = safePluginFilename(entry.filename)
   const exampleRoot = path.resolve(EXAMPLE_DIR)
   const target = path.resolve(exampleRoot, filename)
@@ -506,6 +792,8 @@ export async function installMarketPlugin(id, { overwrite = false } = {}) {
         path: `plugins/example/${filename}`,
         name: entry.name,
         version: entry.version,
+        source: entry.sourceName || sourceLabel(entry.source),
+        remote: !!entry.remote,
         hotReload: true,
       }
     }
@@ -528,7 +816,80 @@ export async function installMarketPlugin(id, { overwrite = false } = {}) {
     name: entry.name,
     version: entry.version,
     size: Buffer.byteLength(content),
+    source: entry.sourceName || sourceLabel(entry.source),
+    remote: !!entry.remote,
     hotReload: true,
+  }
+}
+
+export async function validateMarketPlugin(payload = {}) {
+  const content = String(payload.content ?? "")
+  const filename = safePluginFilename(payload.filename || "plugin.js")
+  const result = await validatePluginFile({ filename, content })
+  const meta = result.meta || {}
+  const name = cleanText(payload.name || meta.name || filename.replace(/\.js$/i, ""), 80)
+  const description = cleanText(payload.description || meta.dsc || "", 500)
+  const author = cleanText(payload.author || meta.author || "匿名", 60)
+  const version = cleanText(payload.version || meta.version || "1.0.0", 30)
+  const tags = normalizeTags(payload.tags || meta.tags || [])
+  const errors = [...result.errors]
+  const warnings = [...result.warnings]
+  if (!name) errors.push("缺少插件名称")
+  if (!description) errors.push("缺少插件简介")
+  if (!author) errors.push("缺少作者")
+  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) errors.push("版本号必须类似 1.0.0")
+  if (!tags.length) errors.push("至少填写一个标签")
+
+  let id = safeId(payload.id || name || filename.replace(/\.js$/i, ""))
+  if (!/^[\p{L}\p{N}][\p{L}\p{N}._-]{1,59}$/u.test(id)) errors.push("插件 id 必须是 2-60 字符标识")
+  const remote = await fetchRemoteMarket().catch(() => null)
+  const entries = remote?.entries || []
+  if (entries.some(entry => entry.id === id))
+    warnings.push(`id ${id} 已存在；更新已有插件请保留原 id，新插件请改用 ${id}-2`)
+  if (entries.some(entry => entry.filename === filename))
+    warnings.push(`filename ${filename} 已存在；更新已有插件请保留原文件名，新插件请改名`)
+
+  const now = Date.now()
+  const catalogEntry = {
+    id,
+    name,
+    description,
+    author,
+    version,
+    tags,
+    filename,
+    file: `market/plugins/${filename}`,
+    homepage: cleanText(payload.homepage || "", 300),
+    size: result.size,
+    sha256: result.sha256,
+    source: "official",
+    createdAt: now,
+    updatedAt: now,
+  }
+
+  if (result.ok && errors.length === 0) {
+    const catalogResult = await validateCatalogEntry(catalogEntry, {
+      files: { [catalogEntry.file]: content },
+    })
+    errors.push(...catalogResult.errors)
+    warnings.push(...catalogResult.warnings)
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    plugin: {
+      filename,
+      file: `market/plugins/${filename}`,
+      content,
+      size: result.size,
+      sha256: result.sha256,
+      meta,
+    },
+    catalogEntry,
+    repo: remote?.repo || DEFAULT_REPO,
+    branch: remote?.branch || "main",
   }
 }
 
@@ -603,8 +964,12 @@ export {
   MARKET_ROOT,
   MARKET_PLUGINS_DIR,
   MARKET_CATALOG,
+  REMOTE_CACHE_FILE,
   PLUGINS_ROOT,
   TUTORIAL_FILE,
   extractPluginMeta,
+  fetchRemoteMarket,
+  readSources,
   safePluginFilename,
+  sourceLabel,
 }

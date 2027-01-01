@@ -2,6 +2,8 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
+process.env.QQBOT_MARKET_OFFLINE = "1"
+
 const work = await fs.mkdtemp(path.join(os.tmpdir(), "qqbot-plugin-market-"))
 process.chdir(work)
 
@@ -131,6 +133,28 @@ ok(
   tutorial.markdown.includes("QQBot 插件开发教程") && tutorial.markdown.includes("QQ 官方机器人") && tutorial.markdown.length > 10000,
   JSON.stringify({ size: tutorial.size, length: tutorial.markdown.length }),
 )
+
+const validPlugin = await market.validateMarketPlugin({
+  name: "验证插件",
+  description: "验证 PR 助手",
+  author: "Tester",
+  version: "1.0.0",
+  tags: "测试, 验证",
+  filename: "validate-plugin.js",
+  content:
+    'export class ValidatePlugin extends plugin { constructor(){ super({ name: "验证插件", dsc: "验证 PR 助手", event: "message", rule: [] }) } }\n',
+})
+ok(
+  "PR 助手校验通过",
+  validPlugin.ok && validPlugin.catalogEntry?.file === "market/plugins/validate-plugin.js" && validPlugin.catalogEntry?.sha256,
+  JSON.stringify({ errors: validPlugin.errors, warnings: validPlugin.warnings }),
+)
+const invalidPlugin = await market.validateMarketPlugin({
+  name: "坏插件",
+  filename: "bad-plugin.js",
+  content: "export class BadPlugin extends plugin { constructor( { }",
+})
+ok("PR 助手校验失败", invalidPlugin.ok === false && invalidPlugin.errors.length > 0, JSON.stringify(invalidPlugin.errors))
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`)
 process.exit(fail ? 1 : 0)

@@ -67,7 +67,7 @@
 - 适配器 ID、`config/QQBot.yaml`、`data/QQBot/`、`#QQBotxxx` 命令全部沿用旧版，**可以从旧版直接迁移**
 - 收发消息内部仍使用 TRSS 熟悉的扁平消息结构，仅在适配器边界转换成 `qq-official-bot` 的 `{ type, data }`
 - 赠送一个功能测试插件（[example/qqbot-test.js](example/qqbot-test.js)），首次启动时自动安装到 `plugins/example/`，方便验证各项能力
-- WebUI 插件页面：本地插件、插件市场、发布单文件插件，以及完整的 [QQBot 插件开发教程](docs/qqbot-plugin-tutorial.md)
+- WebUI 插件页面：本地插件、远程插件市场（GitHub / Gitee / 镜像）、PR 提交助手，以及完整的 [QQBot 插件开发教程](docs/qqbot-plugin-tutorial.md)
 
 ---
 
@@ -130,7 +130,9 @@ sequenceDiagram
 
 | 日期 | 更新 |
 | --- | --- |
-| 2027-01-01 | 新增 WebUI 插件页面与插件市场：本地插件、搜索/安装/发布、完整开发教程 |
+| 2027-01-01 | 插件市场上架 GitHub / Gitee / jsDelivr / Gcore / ghproxy / gh-proxy；PR 自动校验与自动合并；WebUI 改为 PR 提交助手 |
+| 2027-01-01 | WebUI 视觉刷新：分组侧栏、低饱和配色、统一卡片/表格/弹窗/登录页；插件市场卡片与镜像源状态 |
+| 2027-01-01 | 新增 WebUI 插件页面与插件市场：本地插件、搜索/安装、完整开发教程 |
 | 2027-01-01 | 插件市场内置独立插件 QQBot 群管（禁言/撤回/入群申请/欢迎/违禁词） |
 | 2027-01-01 | QQBot 群管插件增强：中文乱序禁言、简化入群审批、违禁词带声调拼音、配置自动重载 |
 | 2027-01-01 | 适配器支持 C2C 自动建议（`suggest_prompt`），测试插件新增 `#qqbot自动建议`，沙箱可显示建议 |
@@ -372,7 +374,7 @@ https:
 | **Markdown / 图文卡片** | 支持 Markdown、表格、KaTeX 颜色公式、图片、内嵌键盘按钮和 `msg_type=8` 图文卡片；卡片可同时携带 keyboard |
 | **自动建议** | C2C 单聊文本 / Markdown 消息支持 `suggest_prompt`；在消息中加入 `{ type: "suggest", data: ["建议1", "建议2"] }` 即可，最多 3 条（仅私聊，群聊自动忽略） |
 | **WebUI** | 内置管理面板：配置、日志、报错、数据、素材、群成员、群聊、菜单、运营数据；群聊支持右键退出；配置只填 AppID+AppSecret 自动获取机器人 QQ；密码在日志和 `data/QQBot/webui.json` |
-| **插件页面 / 插件市场** | 「插件」页：本地插件扫描、市场搜索、安装到 `plugins/example/`、发布单文件插件、完整 QQBot 插件开发教程；市场数据在 `data/QQBot/plugin-market/` |
+| **插件页面 / 插件市场** | 「插件」页：本地插件扫描、远程市场（GitHub/Gitee/镜像）、搜索、安装到 `plugins/example/`、PR 提交助手、完整 QQBot 插件开发教程；镜像源状态与缓存回退 |
 | **测试插件自动安装** | 首次启动把 `example/qqbot-test.js` 复制到 `plugins/example/`，并向 master 发送使用说明（单聊） |
 
 ## 配置
@@ -732,13 +734,59 @@ master:
 
 WebUI 新增「插件」页面，包含「本地插件」「插件市场」「开发教程」三个子页：
 
-- **本地插件**：扫描 `plugins/` 与 `plugins/example/*.js`，显示名称、描述、类型、版本/作者、路径、大小/更新时间；单文件插件可一键发布到市场。
-- **插件市场**：支持搜索、安装到 `plugins/example/`、发布单文件插件。市场数据保存在 `data/QQBot/plugin-market/`。
-- **开发教程**：完整教程见 [docs/qqbot-plugin-tutorial.md](docs/qqbot-plugin-tutorial.md)，覆盖 TRSS-Yunzai 插件基础、QQ 官方机器人适配器、Markdown/按钮、群管 API、入群申请、事件监听、发布流程。
+- **本地插件**：扫描 `plugins/` 与 `plugins/example/*.js`，显示名称、描述、类型、版本/作者、路径、大小/更新时间；单文件插件可「提交 PR」。
+- **插件市场**：从 GitHub / Gitee / 镜像源拉取 `market/catalog.json`，支持搜索、安装到 `plugins/example/`、显示镜像源连通状态与延迟；安装时校验 `sha256`。
+- **提交 PR**：校验单文件插件格式，生成 `market/plugins/<文件名>.js` 和 `catalog.json` 条目，提供下载/复制和 GitHub 链接；不会直接写仓库。
+- **开发教程**：完整教程见 [docs/qqbot-plugin-tutorial.md](docs/qqbot-plugin-tutorial.md)，覆盖 TRSS-Yunzai 插件基础、QQ 官方机器人适配器、Markdown/按钮、群管 API、入群申请、事件监听、PR 发布流程。
 
-> 市场目前是本地市场，只支持单文件 `.js` 插件；安装到 `plugins/example/` 后由 TRSS 热加载。插件代码会执行，请只安装可信插件。
+### 远程市场与 PR
+
+插件市场数据在仓库的 [`market/`](market/) 目录，同时托管在：
+
+- GitHub：<https://github.com/XingYunStar/qq-official-bot-plugin>
+- Gitee：<https://gitee.com/XingYunStar/qq-official-bot-plugin>
+
+市场目录：
+
+```text
+market/
+├── catalog.json          # 插件索引
+├── schema.json           # catalog.json 的 JSON Schema
+├── sources.json          # WebUI 镜像源列表
+├── README.md             # PR 提交说明
+└── plugins/
+    └── qqbot-group-admin.js
+```
+
+镜像源（见 [`market/sources.json`](market/sources.json)）：
+
+| 源 | 地址 |
+| --- | --- |
+| Gitee 镜像 | `https://gitee.com/XingYunStar/qq-official-bot-plugin/raw/main/` |
+| GitHub Raw | `https://raw.githubusercontent.com/XingYunStar/qq-official-bot-plugin/main/` |
+| jsDelivr | `https://cdn.jsdelivr.net/gh/XingYunStar/qq-official-bot-plugin@main/` |
+| jsDelivr Gcore | `https://gcore.jsdelivr.net/gh/XingYunStar/qq-official-bot-plugin@main/` |
+| ghproxy.net | `https://ghproxy.net/https://raw.githubusercontent.com/XingYunStar/qq-official-bot-plugin/main/` |
+| gh-proxy.com | `https://gh-proxy.com/https://raw.githubusercontent.com/XingYunStar/qq-official-bot-plugin/main/` |
+
+WebUI 会并行探测这些源，显示 `N/N 可用`、延迟和失败状态；某个源失败时自动使用其他源或缓存。
+
+上传插件只接受 **PR**：
+
+1. Fork 仓库，在 `market/plugins/` 添加单文件 `.js`。
+2. 运行 `node scripts/build-market-catalog.mjs` 更新 `market/catalog.json`。
+3. 运行 `node scripts/validate-market-pr.mjs` 本地校验。
+4. 提交 PR 到 `main`（或 `dev`）。
+5. GitHub Action [validate-plugin-market.yml](.github/workflows/validate-plugin-market.yml) 校验格式；合规 PR 自动合并（Squash）。
+6. Gitee 作为镜像，由 [mirror-to-gitee.yml](.github/workflows/mirror-to-gitee.yml) 在合并后同步；需要配置 `GITEE_TOKEN` secret。
+
+PR 只允许修改 `market/catalog.json` 和 `market/plugins/*.js`；插件必须登记、`size`/`sha256` 必须匹配、不能包含私钥/GitHub Token。工作流只读取 PR 文件并做静态校验，不执行 PR 代码。
+
+> 市场目前只支持单文件 `.js` 插件；目录插件只展示，不能通过 PR 提交。
 >
 > 单文件插件不会自动安装 npm 依赖；需要第三方包时，请确认 TRSS 环境已安装，或在目录插件中声明依赖。
+>
+> WebUI 的「提交 PR」只生成文件，不会绕过 PR 直接写仓库。`data/QQBot/plugin-market/` 仅作为缓存、离线回退和内置插件种子。
 
 ![插件市场](docs/screenshots/plugin-market.png)
 
@@ -840,7 +888,9 @@ data/QQBot/group-admin/<机器人QQ号>/<群openid>/members.json  # 入群申请
 - 被动回复消息池保留 60 分钟；单条消息不限制尝试次数。仅明确的被动消息 ID 错误换下一条，连续失败后走主动消息（受主动消息配额限制）
 - 素材上传需要开放平台相应接口权限，失败时会自动回退公网 URL
 - 群内全量消息需要在群聊中点击机器人头像，进入设置，修改「获取群消息范围」
-- 插件市场目前是本地市场，只支持单文件 `.js` 插件；目录插件只展示、不能直接发布；安装后依赖 TRSS 热加载或重启
+- 插件市场只支持单文件 `.js` 插件；目录插件只展示、不能通过 PR 提交；安装后依赖 TRSS 热加载或重启
+- 市场镜像源可能因网络环境被限速/阻断；WebUI 会显示状态并自动回退到其他源或缓存
+- GitHub PR 自动合并需要在仓库开启 Allow auto-merge，并允许 Actions 写入；Gitee 为镜像仓库
 - 市场插件代码会在 TRSS 中执行，只应安装/发布可信代码
 
 ## 测试
@@ -851,10 +901,17 @@ npm test
 
 离线集成测试：用桩替代 TRSS 框架与网络，但使用真实的 `qq-official-bot` 解析和真实插件代码，覆盖连接、消息解析、全量消息、群引用收发、元素转换、频道 multipart、被动回复消息池、Markdown 素材上传、引用索引持久化、群管理 API、通知、自动安装、master 说明、重连、冲突保护等（173 条断言）。
 
-插件市场独立测试（本地插件扫描、市场搜索/发布/安装、覆盖冲突、教程读取）：
+插件市场独立测试（本地插件扫描、市场搜索/安装、覆盖冲突、PR 助手校验、教程读取）：
 
 ```bash
 npm run test:market
+```
+
+PR 市场校验：
+
+```bash
+node scripts/build-market-catalog.mjs
+node scripts/validate-market-pr.mjs
 ```
 
 ## 致谢

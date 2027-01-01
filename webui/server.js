@@ -25,7 +25,7 @@ import {
   readLocalPlugin,
   listMarketPlugins,
   installMarketPlugin,
-  publishMarketPlugin,
+  validateMarketPlugin,
   getPluginTutorial,
 } from "./plugin-market.js"
 
@@ -811,11 +811,11 @@ export function startWebUI({ adapter, config, configSave, Bot, logger }) {
         return res.end(svg)
       }
 
-      if (pathname === "/style.css" || pathname === "/app.js") {
-        const file = pathname === "/style.css" ? "style.css" : "app.js"
+      if (pathname === "/style.css" || pathname === "/theme.css" || pathname === "/app.js") {
+        const file = pathname.slice(1)
         const content = await fs.readFile(path.join(import.meta.dirname, file))
         res.writeHead(200, {
-          "Content-Type": pathname === "/style.css" ? "text/css; charset=utf-8" : "application/javascript; charset=utf-8",
+          "Content-Type": pathname.endsWith(".css") ? "text/css; charset=utf-8" : "application/javascript; charset=utf-8",
           "Cache-Control": "no-cache",
         })
         return res.end(content)
@@ -1105,7 +1105,13 @@ export function startWebUI({ adapter, config, configSave, Bot, logger }) {
       }
       if (pathname === "/api/plugins/market" && req.method === "GET") {
         try {
-          return json(res, 200, await listMarketPlugins(url.searchParams.get("q") || ""))
+          return json(
+            res,
+            200,
+            await listMarketPlugins(url.searchParams.get("q") || "", {
+              force: url.searchParams.get("refresh") === "1",
+            }),
+          )
         } catch (err) {
           return json(res, 500, { error: String(err.message || err) })
         }
@@ -1121,10 +1127,10 @@ export function startWebUI({ adapter, config, configSave, Bot, logger }) {
           return json(res, 400, { error: String(err.message || err) })
         }
       }
-      if (pathname === "/api/plugins/market/publish" && req.method === "POST") {
+      if (pathname === "/api/plugins/market/validate" && req.method === "POST") {
         try {
           const body = JSON.parse((await readBody(req)) || "{}")
-          return json(res, 200, await publishMarketPlugin(body))
+          return json(res, 200, await validateMarketPlugin(body))
         } catch (err) {
           return json(res, 400, { error: String(err.message || err) })
         }

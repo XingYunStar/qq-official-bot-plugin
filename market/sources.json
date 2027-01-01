@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "testedAt": "2027-01-01",
+  "repo": {
+    "github": "https://github.com/XingYunStar/qq-official-bot-plugin",
+    "gitee": "https://gitee.com/XingYunStar/qq-official-bot-plugin",
+    "branch": "main"
+  },
+  "sources": [
+    {
+      "id": "gitee",
+      "name": "Gitee 镜像",
+      "type": "gitee",
+      "base": "https://gitee.com/XingYunStar/qq-official-bot-plugin/raw/main/",
+      "priority": 10,
+      "timeoutMs": 5000,
+      "note": "国内访问稳定，优先使用"
+    },
+    {
+      "id": "github",
+      "name": "GitHub Raw",
+      "type": "github",
+      "base": "https://raw.githubusercontent.com/XingYunStar/qq-official-bot-plugin/main/",
+      "priority": 20,
+      "timeoutMs": 3000,
+      "note": "官方源；部分网络环境可能超时"
+    },
+    {
+      "id": "jsdelivr",
+      "name": "jsDelivr",
+      "type": "mirror",
+      "base": "https://cdn.jsdelivr.net/gh/XingYunStar/qq-official-bot-plugin@main/",
+      "priority": 30,
+      "timeoutMs": 5000,
+      "note": "GitHub CDN 镜像"
+    },
+    {
+      "id": "gcore",
+      "name": "jsDelivr Gcore",
+      "type": "mirror",
+      "base": "https://gcore.jsdelivr.net/gh/XingYunStar/qq-official-bot-plugin@main/",
+      "priority": 40,
+      "timeoutMs": 5000,
+      "note": "jsDelivr 备用节点"
+    },
+    {
+      "id": "ghproxy-net",
+      "name": "ghproxy.net",
+      "type": "mirror",
+      "base": "https://ghproxy.net/https://raw.githubusercontent.com/XingYunStar/qq-official-bot-plugin/main/",
+      "priority": 50,
+      "timeoutMs": 5000,
+      "note": "GitHub Raw 加速代理"
+    },
+    {
+      "id": "gh-proxy",
+      "name": "gh-proxy.com",
+      "type": "mirror",
+      "base": "https://gh-proxy.com/https://raw.githubusercontent.com/XingYunStar/qq-official-bot-plugin/main/",
+      "priority": 60,
+      "timeoutMs": 5000,
+      "note": "GitHub Raw 加速代理"
+    }
+  ]
+}
