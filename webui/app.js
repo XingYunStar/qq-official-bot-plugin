@@ -859,6 +859,8 @@ function sandboxContentHtml(content) {
     if (item.type === "card") return qqCardHtml(item)
     if (item.type === "keyboard") return qqKeyboardHtml(item, true)
     if (item.type === "raw") return `<pre>${esc(JSON.stringify(item.data, null, 2))}</pre>`
+    if (item.type === "suggest")
+      return `<div class="sbx-suggest">${(item.items || []).map(x => `<span class="sbx-suggest-chip">${esc(x)}</span>`).join("")}</div>`
     if (["image", "record", "video", "file", "at", "reply", "face"].includes(item.type))
       return chatContentHtml([item])
     return item.text ? esc(item.text) : ""

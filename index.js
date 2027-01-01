@@ -1328,12 +1328,49 @@ const adapter = new (class QQBotAdapter {
     return rets
   }
 
+  /**
+   * 提取消息里的 suggest 段（C2C 自动建议），并从消息内容中移除。
+   * 官方只支持单聊文本 / Markdown 消息，单条最多 3 条建议。
+   */
+  extractSuggestPrompt(msg) {
+    let suggestPrompt = null
+    const walk = list => {
+      const out = []
+      for (const item of list) {
+        if (Array.isArray(item)) {
+          out.push(walk(item))
+          continue
+        }
+        if (item && typeof item === "object" && item.type === "suggest") {
+          const raw = item.data ?? item.items ?? item.suggest ?? item.list ?? []
+          const prompts = (Array.isArray(raw) ? raw : [raw])
+            .map(x => (typeof x === "string" ? x : String(x?.text ?? "")))
+            .map(x => x.trim())
+            .filter(Boolean)
+          if (prompts.length) suggestPrompt = prompts.slice(0, 3)
+          continue
+        }
+        out.push(item)
+      }
+      return out
+    }
+    const list = Array.isArray(msg) ? msg : [msg]
+    const out = walk(list)
+    return { msg: Array.isArray(msg) ? out : (out.length ? out[0] : ""), suggestPrompt }
+  }
+
   sendFriendMsg(data, msg) {
+    const { msg: content, suggestPrompt } = this.extractSuggestPrompt(msg)
     return this.sendMsg(
       data,
       (msg, source) =>
-        data.bot.sdk.sendPrivateMessage(this.rawId(data.user_id), this.toSdkMessage(msg, data), source),
-      msg,
+        data.bot.sdk.sendPrivateMessage(
+          this.rawId(data.user_id),
+          this.toSdkMessage(msg, data),
+          source,
+          suggestPrompt ? { suggestPrompt } : undefined,
+        ),
+      content,
     )
   }
 
@@ -1458,6 +1495,8 @@ const adapter = new (class QQBotAdapter {
 
   async sendGroupMsg(data, msg) {
     const groupId = this.rawId(data.group_id)
+    // 自动建议只支持 C2C 单聊，群聊里忽略该段
+    msg = this.extractSuggestPrompt(msg).msg
     data.__qqbotOriginalMsg = msg
     // legacy 普通消息没有 Markdown @ 能力；保留旧行为：忽略 at，只发正文。
     // 如果强行转 Markdown，legacy 会整条发不出去。

@@ -86,6 +86,15 @@ export function normalizeSandboxContent(msg) {
         })
         break
       }
+      case "suggest": {
+        const raw = i.data ?? i.items ?? i.suggest ?? i.list ?? []
+        const items = (Array.isArray(raw) ? raw : [raw])
+          .map(x => (typeof x === "string" ? x : String(x?.text ?? "")))
+          .map(x => x.trim())
+          .filter(Boolean)
+        if (items.length) out.push({ type: "suggest", items })
+        break
+      }
       case "button": {
         // TRSS segment.button(...rows) 的 data 直接是 row 数组；
         // 官方 SDK 的 raw keyboard 才是 data.content.rows。

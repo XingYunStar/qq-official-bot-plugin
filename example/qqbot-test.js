@@ -130,6 +130,7 @@ export class QQBotAdapterTest extends plugin {
         { reg: "^#qqbot媒体$", fnc: "richMedia" },
         { reg: "^#qqbot(webui|WebUI)$", fnc: "webui" },
         { reg: "^#qqbot流式(?:输出)?$", fnc: "stream" },
+        { reg: "^#qqbot自动建议$", fnc: "suggest" },
         { reg: "^#qqbot登录$", fnc: "qqLogin" },
         { reg: "^#qqbot数据(.*)$", fnc: "stats" },
         { reg: "^#qqbot撤回$", fnc: "recall" },
@@ -185,6 +186,7 @@ export class QQBotAdapterTest extends plugin {
         "#qqbot公式 —— Markdown 公式 + 图片 + 按钮测试",
         "#qqbot媒体 —— 图片 / 语音 / 视频 / 群文件 / 按钮样式测试",
         "#qqbot流式 —— 私聊流式输出测试（仅私聊，Markdown 分片）",
+        "#qqbot自动建议 —— 私聊发送带自动建议的消息（仅私聊）",
         "#qqbotwebui —— 查看 WebUI 地址和密码位置",
         "#qqbot登录 —— 查看 QQ 开放平台登录方式（WebUI 导入 Cookie）",
         "#qqbot数据 [today/yesterday/7d/14d/30d] —— 查看运营数据",
@@ -242,6 +244,18 @@ export class QQBotAdapterTest extends plugin {
       logger.error(`[QQBot测试] 私聊流式输出失败：${errText(err)}`)
       try { await e.reply(`流式输出失败：${errText(err)}`) } catch {}
     }
+  }
+
+  /** 私聊自动建议（suggest_prompt）测试 */
+  async suggest() {
+    const e = this.e
+    if (!isQQBot(e)) return false
+    if (e.message_type !== "private" && e.isPrivate !== true)
+      return e.reply("自动建议仅支持私聊，请私聊机器人发送 #qqbot自动建议")
+    return e.reply([
+      { type: "text", text: "这是一条带自动建议的测试消息，点击下方建议可直接发送。" },
+      { type: "suggest", data: ["继续输出", "查看帮助", "结束"] },
+    ])
   }
 
   /** 查看 WebUI 地址和密码位置 */
