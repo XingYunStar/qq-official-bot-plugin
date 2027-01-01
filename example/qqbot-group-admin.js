@@ -13,10 +13,13 @@
  * 安装：把本文件复制到运行目录的 plugins/example/（即 TRSS-Yunzai/plugins/example/）后重启（或等待插件热加载）。
  */
 import fs from "node:fs/promises"
+import fsSync from "node:fs"
 import path from "node:path"
+import { createRequire } from "node:module"
 
 const ADAPTER_ID = "QQBot"
 const DATA_ROOT = path.join("data", "QQBot", "group-admin")
+const nodeRequire = createRequire(import.meta.url)
 
 const CONFIG_TTL = 30 * 1000
 const MEMBER_TTL = 60 * 1000
@@ -60,6 +63,75 @@ function maskBanWord(word) {
   if (!chars.length) return ""
   if (chars.length <= 2) return "*".repeat(chars.length)
   return `${chars[0]}${"*".repeat(Math.min(6, chars.length - 2))}${chars[chars.length - 1]}`
+}
+
+function tryRequirePinyin(candidate) {
+  try {
+    const mod = nodeRequire(candidate)
+    const fn = mod?.pinyin || mod?.default?.pinyin
+    return typeof fn === "function" ? fn : null
+  } catch {
+    return null
+  }
+}
+
+let pinyinPromise
+/** 懒加载 pinyin-pro：优先正常解析，再搜索 TRSS 的插件 / pnpm 目录 */
+async function getPinyin() {
+  if (pinyinPromise) return pinyinPromise
+  pinyinPromise = (async () => {
+    const direct = tryRequirePinyin("pinyin-pro")
+    if (direct) return direct
+    const candidates = [
+      path.join(process.cwd(), "node_modules", "pinyin-pro"),
+      path.join(process.cwd(), "plugins", "qq-official-bot-plugin", "node_modules", "pinyin-pro"),
+      path.join(process.cwd(), "plugins", "mil-plugin", "node_modules", "pinyin-pro"),
+    ]
+    for (const candidate of candidates) {
+      const fn = tryRequirePinyin(candidate)
+      if (fn) return fn
+    }
+    try {
+      const pluginsDir = path.join(process.cwd(), "plugins")
+      const entries = await fs.readdir(pluginsDir, { withFileTypes: true })
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue
+        const fn = tryRequirePinyin(path.join(pluginsDir, entry.name, "node_modules", "pinyin-pro"))
+        if (fn) return fn
+      }
+    } catch {}
+    try {
+      const pnpmDir = path.join(process.cwd(), "node_modules", ".pnpm")
+      const entries = await fs.readdir(pnpmDir, { withFileTypes: true })
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !entry.name.startsWith("pinyin-pro@")) continue
+        const fn = tryRequirePinyin(
+          path.join(pnpmDir, entry.name, "node_modules", "pinyin-pro"),
+        )
+        if (fn) return fn
+      }
+    } catch {}
+    return null
+  })()
+  return pinyinPromise
+}
+
+/** 违禁词列表显示带声调拼音；没有中文或缺少 pinyin-pro 时回退为隐藏词条 */
+async function toPinyin(word, pinyinFn) {
+  const text = String(word ?? "")
+  if (!/\p{Script=Han}/u.test(text)) return maskBanWord(text)
+  const fn = pinyinFn === undefined ? await getPinyin() : pinyinFn
+  if (!fn) return maskBanWord(text)
+  try {
+    const py = fn(text, { toneType: "symbol", nonZh: "consecutive" })
+    if (!py || py === text) return maskBanWord(text)
+    return py
+      .replace(/\s+/g, " ")
+      .replace(/\s*([/|()\[\]{}<>+*?.,:;!~`"'\\-])\s*/g, "$1")
+      .trim()
+  } catch {
+    return maskBanWord(text)
+  }
 }
 
 function errorCode(err) {
@@ -118,8 +190,83 @@ function formatDuration(seconds) {
   return parts.join("")
 }
 
+const CN_DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }
+const CN_UNITS = { 十: 10, 百: 100, 千: 1000, 万: 10000 }
+const CN_NUMERAL_CHARS = "零〇一二两三四五六七八九十百千万"
+const DURATION_UNIT_RE =
+  "个月|月|个?小时|小时|时|分钟|分|个?星期|星期|周|天|日|秒钟|秒|M|d|D|h|H|m|s|S"
+const DURATION_UNITS = {
+  个月: 30 * 86400,
+  月: 30 * 86400,
+  个小时: 3600,
+  小时: 3600,
+  时: 3600,
+  分钟: 60,
+  分: 60,
+  个星期: 7 * 86400,
+  星期: 7 * 86400,
+  周: 7 * 86400,
+  天: 86400,
+  日: 86400,
+  秒钟: 1,
+  秒: 1,
+  M: 30 * 86400,
+  d: 86400,
+  D: 86400,
+  h: 3600,
+  H: 3600,
+  m: 60,
+  s: 1,
+  S: 1,
+}
+
+/** 解析中文数字：支持标准写法（十二、三十二）和逐位写法（一二=12、零八=8） */
+function parseChineseNumber(text) {
+  if (!text || text.length > 30) return null
+  if (!/[十百千万]/.test(text)) {
+    let value = 0
+    for (const ch of text) {
+      if (!(ch in CN_DIGITS)) return null
+      value = value * 10 + CN_DIGITS[ch]
+      if (!Number.isSafeInteger(value)) return null
+    }
+    return value
+  }
+  let total = 0
+  let section = 0
+  let number = 0
+  let lastWasDigit = false
+  for (const ch of text) {
+    if (ch in CN_DIGITS) {
+      const digit = CN_DIGITS[ch]
+      number = lastWasDigit ? number * 10 + digit : digit
+      lastWasDigit = true
+    } else if (ch === "万") {
+      if (number === 0 && section === 0) number = 1
+      section = (section + number) * 10000
+      total += section
+      section = 0
+      number = 0
+      lastWasDigit = false
+      if (!Number.isSafeInteger(total)) return null
+    } else if (ch in CN_UNITS) {
+      const unit = CN_UNITS[ch]
+      if (number === 0) number = 1
+      section += number * unit
+      number = 0
+      lastWasDigit = false
+      if (!Number.isSafeInteger(section)) return null
+    } else {
+      return null
+    }
+  }
+  const result = total + section + number
+  return Number.isSafeInteger(result) ? result : null
+}
+
 /**
- * 解析禁言时长：支持 1天2小时3分钟4秒、1d2h3m4s、纯数字秒、0。
+ * 解析禁言时长：支持乱序、中文数字、混合写法，例如：
+ * 2小时五天8秒十二分钟、两小时三十二分零八秒一二天、1天2小时3分钟4秒、1d2h3m4s、纯数字秒、0。
  * 返回 { seconds } 或 { error }。
  */
 function parseDuration(input) {
@@ -131,24 +278,28 @@ function parseDuration(input) {
     if (seconds > MAX_MUTE_SECONDS) return { error: "禁言时间过长，最多 30 天" }
     return { seconds }
   }
+  if (new RegExp(`^[${CN_NUMERAL_CHARS}]+$`).test(text)) {
+    const seconds = parseChineseNumber(text)
+    if (seconds === null) return { error: "时长格式错误，示例：1天2小时3分钟4秒" }
+    if (seconds > MAX_MUTE_SECONDS) return { error: "禁言时间过长，最多 30 天" }
+    return { seconds }
+  }
   const compact = text.replace(/\s+/g, "")
-  const re = /(\d+)(个月|月|M|天|d|D|小时|时|h|H|分钟|分|m|秒|s|S)/g
+  const re = new RegExp(`([0-9]+|[${CN_NUMERAL_CHARS}]+)(${DURATION_UNIT_RE})`, "g")
   let total = 0
   let consumed = 0
   let match
   while ((match = re.exec(compact))) {
     if (match.index !== consumed) return { error: "时长格式错误，示例：1天2小时3分钟4秒" }
     consumed = re.lastIndex
-    const num = Number(match[1])
+    const numeral = match[1]
     const unit = match[2]
-    let mult
-    if (unit === "个月" || unit === "月" || unit === "M") mult = 30 * 86400
-    else if (unit === "天" || unit === "d" || unit === "D") mult = 86400
-    else if (unit === "小时" || unit === "时" || unit === "h" || unit === "H") mult = 3600
-    else if (unit === "分钟" || unit === "分" || unit === "m") mult = 60
-    else if (unit === "秒" || unit === "s" || unit === "S") mult = 1
-    else return { error: "时长单位错误，示例：1天2小时3分钟4秒" }
-    total += num * mult
+    const value = /^\d+$/.test(numeral) ? Number(numeral) : parseChineseNumber(numeral)
+    if (value === null || !Number.isSafeInteger(value)) return { error: "时长数字过大" }
+    const mult = DURATION_UNITS[unit]
+    if (!mult) return { error: "时长单位错误，示例：1天2小时3分钟4秒" }
+    if (value > Math.floor(MAX_MUTE_SECONDS / mult)) return { error: "禁言时间过长，最多 30 天" }
+    total += value * mult
     if (!Number.isSafeInteger(total)) return { error: "时长数字过大" }
   }
   if (!consumed || consumed !== compact.length) return { error: "时长格式错误，示例：1天2小时3分钟4秒" }
@@ -208,6 +359,7 @@ const stateCache = new Map()
 const matcherCache = new Map()
 const memberSaveTimers = new Map()
 const writeQueues = new Map()
+let ignoreWatchUntil = 0
 
 function safeFilePart(value) {
   return String(value ?? "").replace(/[^\w.-]/g, "_").slice(0, 120) || "unknown"
@@ -300,6 +452,7 @@ async function writeJsonAtomic(file, data) {
   await fs.mkdir(path.dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
   await fs.writeFile(tmp, JSON.stringify(data, null, 2), "utf8")
+  ignoreWatchUntil = Date.now() + 1500
   await fs.rename(tmp, file)
 }
 
@@ -308,6 +461,50 @@ function queueWrite(file, data) {
   const next = prev.catch(() => {}).then(() => writeJsonAtomic(file, data))
   writeQueues.set(file, next.catch(() => {}))
   return next
+}
+
+/** 监听 data/QQBot/group-admin 下的配置文件变化，自动清空对应缓存 */
+function watchConfigRoot() {
+  const key = Symbol.for("qqbot.group-admin.watcher")
+  try {
+    const old = globalThis[key]
+    if (old?.close) old.close()
+  } catch {}
+  try {
+    fsSync.mkdirSync(DATA_ROOT, { recursive: true })
+    const watcher = fsSync.watch(DATA_ROOT, { recursive: true, persistent: false }, (eventType, filename) => {
+      if (!filename) return
+      const name = String(filename).replace(/\\/g, "/").replace(/^\/+/, "")
+      const isConfig = name === "config.json" || name.endsWith("/config.json")
+      const isMembers = name === "members.json" || name.endsWith("/members.json")
+      if (!isConfig && !isMembers) return
+      const parts = name.split("/")
+      if (parts.length >= 3) {
+        const [bot, group] = parts
+        const groupKey = `${bot}:${group}`
+        if (isConfig) {
+          configCache.delete(groupKey)
+          matcherCache.delete(groupKey)
+        }
+        if (isMembers) memberCache.delete(groupKey)
+      } else {
+        if (isConfig) {
+          configCache.clear()
+          matcherCache.clear()
+        }
+        if (isMembers) memberCache.clear()
+      }
+      if (Date.now() >= ignoreWatchUntil)
+        logger.mark(`[群管] 检测到配置文件变更，已自动重载缓存：${name}`)
+    })
+    watcher.on("error", err => logger.warn(`[群管] 配置监听失败：${errText(err)}`))
+    watcher.unref?.()
+    globalThis[key] = watcher
+  } catch (err) {
+    logger.warn(
+      `[群管] 当前环境不支持自动监听配置，将使用 ${Math.round(CONFIG_TTL / 1000)} 秒缓存自动重载：${errText(err)}`,
+    )
+  }
 }
 
 function cacheKey(e) {
@@ -640,6 +837,34 @@ async function doJoinApproval(e, { userId, requestId, action, reason }) {
   }
 }
 
+function parseApplyTime(value) {
+  if (typeof value === "number") return value < 1e12 ? value * 1000 : value
+  const time = Date.parse(value)
+  return Number.isFinite(time) ? time : 0
+}
+
+/** 按 openid 查找该用户最新的一条待审批入群申请 */
+async function findLatestJoinRequest(e, userId) {
+  const sdk = e.bot?.sdk
+  if (!sdk?.groupService?.getJoinRequests) throw new Error("当前适配器不支持查询入群申请")
+  const matches = []
+  let cursor = ""
+  for (let page = 0; page < 5; page++) {
+    const options = { limit: 20 }
+    if (cursor) options.cursor = cursor
+    const res = await sdk.groupService.getJoinRequests(rawGroupId(e), options)
+    const list = res?.list || []
+    for (const item of list) {
+      if (rawId(item.member_openid) === userId) matches.push(item)
+    }
+    if (!res?.next_cursor) break
+    cursor = res.next_cursor
+  }
+  if (!matches.length) return null
+  matches.sort((a, b) => parseApplyTime(b.apply_at) - parseApplyTime(a.apply_at))
+  return matches[0]
+}
+
 // ---------------------------------------------------------------------------
 // 违禁词
 // ---------------------------------------------------------------------------
@@ -889,11 +1114,11 @@ async function onJoinRequest(e) {
   const rawRows = [
     {
       buttons: [
-        rawCmdButton("approve", "同意", "已同意", 1, `/处理入群申请 ${userId} ${requestId} 同意`, {
+        rawCmdButton("approve", "同意", "已同意", 1, `/处理入群申请 ${userId} 同意`, {
           adminOnly: jr.adminOnly,
           enter: true,
         }),
-        rawCmdButton("reject", "拒绝", "已拒绝", 3, `/处理入群申请 ${userId} ${requestId} 拒绝 `, {
+        rawCmdButton("reject", "拒绝", "已拒绝", 3, `/处理入群申请 ${userId} 拒绝 `, {
           adminOnly: jr.adminOnly,
           enter: false,
         }),
@@ -902,7 +1127,7 @@ async function onJoinRequest(e) {
           "拒绝并拉黑",
           "已拉黑拒绝",
           3,
-          `/处理入群申请 ${userId} ${requestId} 拉黑拒绝`,
+          `/处理入群申请 ${userId} 拉黑拒绝`,
           { adminOnly: jr.adminOnly, enter: true },
         ),
       ],
@@ -910,19 +1135,19 @@ async function onJoinRequest(e) {
   ]
   const trssRows = [
     [
-      cmdButton("同意", `/处理入群申请 ${userId} ${requestId} 同意`, {
+      cmdButton("同意", `/处理入群申请 ${userId} 同意`, {
         adminOnly: jr.adminOnly,
         enter: true,
         style: 1,
         clickedText: "已同意",
       }),
-      cmdButton("拒绝", `/处理入群申请 ${userId} ${requestId} 拒绝 `, {
+      cmdButton("拒绝", `/处理入群申请 ${userId} 拒绝 `, {
         adminOnly: jr.adminOnly,
         enter: false,
         style: 3,
         clickedText: "已拒绝",
       }),
-      cmdButton("拒绝并拉黑", `/处理入群申请 ${userId} ${requestId} 拉黑拒绝`, {
+      cmdButton("拒绝并拉黑", `/处理入群申请 ${userId} 拉黑拒绝`, {
         adminOnly: jr.adminOnly,
         enter: true,
         style: 3,
@@ -1066,8 +1291,8 @@ export class QQBotGroupAdmin extends plugin {
         { reg: "^[/#]?群管(?:功能|菜单|帮助)?$", fnc: "help" },
         { reg: "^[/#]?群管状态$", fnc: "groupState" },
         { reg: "^[/#]?群管重载$", fnc: "reload" },
-        { reg: "^[/#]?禁言(?:\\s|$)", fnc: "mute" },
-        { reg: "^[/#]?解禁(?:\\s|$)", fnc: "unmute" },
+        { reg: "^[/#]?禁言(?=\\s|$|@|[0-9零〇一二两三四五六七八九十百千万])", fnc: "mute" },
+        { reg: "^[/#]?(?:解禁|解决)(?=\\s|$|@|[0-9零〇一二两三四五六七八九十百千万])", fnc: "unmute" },
         { reg: "^[/#]?撤回(?:\\s|$)", fnc: "recall" },
         { reg: "^[/#]?(?:新人进群|入群申请)(?:功能|菜单|帮助)$", fnc: "joinHelp" },
         { reg: "^[/#]?(?:开启|关闭)入群申请(?:通知|处理权限|自动同意|关键词未命中自动拒绝)$", fnc: "toggleJoin" },
@@ -1102,11 +1327,13 @@ export class QQBotGroupAdmin extends plugin {
       "# QQBot 群管帮助",
       "",
       "## 基础功能",
-      "- `/禁言 @成员 1天2小时3分钟4秒` — 禁言成员（`0` 解禁）",
-      "- `/解禁 @成员` — 解除禁言",
+      "- `/禁言 @成员 1天2小时3分钟4秒` — 禁言成员（`0` 解禁）；也支持 `@成员 禁言`、`禁言@成员`",
+      "- `/解禁 @成员` — 解除禁言；也支持 `@成员 解禁`、`解禁@成员`（兼容「解决」）",
+      "- 时长支持乱序与中文：`2小时五天8秒十二分钟`、`两小时三十二分零八秒一二天`",
+      "- 中文数字支持标准/逐位写法：`十二`=12、`一二`=12、`零八`=8，`两`=2",
       "- `/撤回` — 引用一条消息后发送，撤回该消息",
       "- `/群管状态` — 查看机器人身份、主动消息、消息范围",
-      "- `/群管重载` — 重新加载本群配置缓存（WebUI 修改 JSON 后使用）",
+      "- `/群管重载` — 手动清空本群配置、昵称和状态缓存（配置变更通常会自动重载；状态异常时可手动刷新）",
       "",
       "## 新人进群",
       "- `/新人进群帮助` — 入群申请、自动同意、关键词、欢迎/欢送设置",
@@ -1173,7 +1400,10 @@ export class QQBotGroupAdmin extends plugin {
     memberCache.delete(key)
     stateCache.delete(key)
     matcherCache.delete(key)
-    return replyMarkdown(e, "✅ 已重新加载本群配置缓存。")
+    return replyMarkdown(
+      e,
+      "✅ 已清空本群配置、昵称和机器人状态缓存；配置变更通常会自动重载，此命令用于手动强制刷新。",
+    )
   }
 
   async mute() {
@@ -1189,11 +1419,18 @@ export class QQBotGroupAdmin extends plugin {
     if (!target) {
       const parts = body.split(/\s+/)
       if (parts.length < 2)
-        return replyMarkdown(e, "用法：`/禁言 @成员 1天2小时3分钟4秒` 或 `/禁言 <openid> 1天`。")
-      target = parts.shift()
+        return replyMarkdown(
+          e,
+          "用法：`/禁言 @成员 1天2小时3分钟4秒`、`@成员 禁言 <时长>`、`禁言@成员 <时长>` 或 `/禁言 <openid> <时长>`。",
+        )
+      target = parts.shift().replace(/^@/, "")
       durationText = parts.join(" ")
     }
-    if (!durationText) return replyMarkdown(e, "请提供禁言时长，例如 `1天2小时3分钟4秒`；`0` 表示解除禁言。")
+    if (!durationText)
+      return replyMarkdown(
+        e,
+        "请提供禁言时长，例如 `1天2小时3分钟4秒`、`2小时五天8秒十二分钟`；`0` 表示解除禁言。",
+      )
     const parsed = parseDuration(durationText)
     if (parsed.error) return replyMarkdown(e, `❌ ${parsed.error}`)
     const seconds = parsed.seconds
@@ -1220,10 +1457,14 @@ export class QQBotGroupAdmin extends plugin {
     if (!(await requireAdmin(e))) return
     const targets = atIds(e)
     const body = String(e.msg || "")
-      .replace(/^[/#]?解禁\s*/, "")
+      .replace(/^[/#]?(?:解禁|解决)\s*/, "")
       .trim()
-    const target = targets[0] || body.split(/\s+/)[0]
-    if (!target) return replyMarkdown(e, "用法：`/解禁 @成员` 或 `/解禁 <openid>`。")
+    const target = targets[0] || body.split(/\s+/)[0].replace(/^@/, "")
+    if (!target)
+      return replyMarkdown(
+        e,
+        "用法：`/解禁 @成员`、`@成员 解禁`、`解禁@成员` 或 `/解禁 <openid>`（兼容「解决」）。",
+      )
     if (rawId(target) === rawId(e.self_id)) return replyMarkdown(e, "不能解除机器人的禁言。")
     if (!(await requireBotAdmin(e))) return
     try {
@@ -1290,6 +1531,7 @@ export class QQBotGroupAdmin extends plugin {
       "- `/开启入群申请处理权限` / `/关闭入群申请处理权限`",
       "- `/开启入群申请自动同意` / `/关闭入群申请自动同意`",
       "- `/入群申请列表` — 查看待审批的入群申请",
+      "- `/处理入群申请 <openid> <同意|拒绝|拉黑拒绝> [理由]` — 自动查找该用户最新的申请 ID",
       "- `/设置入群申请关键词自动同意 <关键词>`",
       "- `/清空入群申请关键词自动同意`",
       "- `/开启入群申请关键词未命中自动拒绝` / `/关闭入群申请关键词未命中自动拒绝`",
@@ -1454,7 +1696,7 @@ export class QQBotGroupAdmin extends plugin {
       "- `/添加违禁词 <词>` — 添加违禁词（默认仅撤回）",
       "- `/设置禁言 <词> <时长>` — 设置禁言时长（`0` 关闭）",
       "- `/设置撤回 <词> 开启|关闭`",
-      "- `/违禁词列表`",
+      "- `/违禁词列表` — 显示带声调拼音（非中文词条隐藏）",
       "- `/删除违禁词 <词>`",
       "- `/ID删除违禁词 <序号>`",
       "- `/清空违禁词`",
@@ -1565,9 +1807,12 @@ export class QQBotGroupAdmin extends plugin {
     const cfg = await getConfig(e)
     const entries = Object.entries(cfg.banWords.words)
     if (!entries.length) return replyMarkdown(e, "当前没有违禁词。")
+    const pinyinFn = await getPinyin()
     const lines = [
       `# 违禁词列表（${entries.length}）`,
-      "> 为防止在群内公开违禁词，词条已隐藏；完整内容可在 WebUI 数据页查看 config.json。使用 `/ID删除违禁词 <序号>` 删除，删除后序号会变化。",
+      pinyinFn
+        ? "> 为防止在群内公开违禁词，列表优先显示带声调拼音，非中文词条隐藏；完整内容可在 WebUI 数据页查看 config.json。使用 `/ID删除违禁词 <序号>` 删除，删除后序号会变化。"
+        : "> 为防止在群内公开违禁词，列表已隐藏词条（未检测到 pinyin-pro，无法转换为带声调拼音）；完整内容可在 WebUI 数据页查看 config.json。使用 `/ID删除违禁词 <序号>` 删除，删除后序号会变化。",
       "",
     ]
     const max = 20
@@ -1579,7 +1824,9 @@ export class QQBotGroupAdmin extends plugin {
       ]
       const owner = entry.owner ? mention(entry.owner) : ""
       const nick = sanitizeName(entry.nick)
-      lines.push(`${i + 1}. ${maskBanWord(word)}`)
+      const isRegex = /^\/.*\/[a-z]*$/i.test(word) || /^re:/i.test(word)
+      const shown = await toPinyin(word, pinyinFn)
+      lines.push(`${i + 1}. ${isRegex ? "正则 " : ""}${shortText(shown, 120)}`)
       lines.push(
         `   - ${flags.join("；")}${owner ? `；添加者：${owner}${nick ? `(${nick})` : ""}` : ""}`,
       )
@@ -1662,13 +1909,12 @@ export class QQBotGroupAdmin extends plugin {
         const item = shown[i]
         const nickname = sanitizeName(item.username || item.member_openid || "未知")
         const openid = rawId(item.member_openid || "")
-        const requestId = item.join_request_id || ""
         const verify = describeVerify(item.verify_info)
         lines.push(`${i + 1}. **${nickname}**（\`${openid}\`）`)
         if (item.apply_at) lines.push(`   - 申请时间：${shortText(item.apply_at, 40)}`)
         if (verify) lines.push(`   - 验证信息：${shortText(verify.replace(/\n/g, " "), 120)}`)
-        lines.push(`   - 同意：\`/处理入群申请 ${openid} ${requestId} 同意\``)
-        lines.push(`   - 拒绝：\`/处理入群申请 ${openid} ${requestId} 拒绝 理由\``)
+        lines.push(`   - 同意：\`/处理入群申请 ${openid} 同意\``)
+        lines.push(`   - 拒绝：\`/处理入群申请 ${openid} 拒绝 理由\``)
         lines.push("")
       }
       if (list.length > shown.length) lines.push(`> 仅显示前 ${shown.length} 条，共 ${list.length} 条。`)
@@ -1687,16 +1933,46 @@ export class QQBotGroupAdmin extends plugin {
       await replyMarkdown(e, "仅群管理员可处理入群申请。")
       return
     }
-    const match = String(e.msg || "").match(
-      /^[/#]?处理入群申请\s+(\S+)\s+(\S+)\s+(同意|拒绝|拉黑拒绝)(?:\s+([\s\S]+))?$/,
-    )
-    if (!match)
+    const body = String(e.msg || "")
+      .replace(/^[/#]?处理入群申请\s*/, "")
+      .trim()
+    const shortMatch = body.match(/^(\S+)\s+(同意|拒绝|拉黑拒绝)(?:\s+([\s\S]+))?$/)
+    const longMatch = body.match(/^(\S+)\s+(\S+)\s+(同意|拒绝|拉黑拒绝)(?:\s+([\s\S]+))?$/)
+    let userIdRaw = ""
+    let requestId = ""
+    let actionText = ""
+    let reasonRaw = ""
+    if (shortMatch) {
+      userIdRaw = shortMatch[1]
+      actionText = shortMatch[2]
+      reasonRaw = shortMatch[3] || ""
+    } else if (longMatch) {
+      userIdRaw = longMatch[1]
+      requestId = longMatch[2]
+      actionText = longMatch[3]
+      reasonRaw = longMatch[4] || ""
+    } else {
       return replyMarkdown(
         e,
-        "用法：`/处理入群申请 <用户openid> <申请ID> <同意|拒绝|拉黑拒绝> [理由]`。",
+        "用法：`/处理入群申请 <用户openid> <同意|拒绝|拉黑拒绝> [理由]`（也兼容 `<openid> <申请ID> <操作> [理由]`）。",
       )
-    const [, userIdRaw, requestId, actionText, reasonRaw] = match
+    }
     const userId = rawId(userIdRaw)
+    if (!requestId) {
+      try {
+        const found = await findLatestJoinRequest(e, userId)
+        if (!found)
+          return replyMarkdown(e, `没有找到用户 \`${userId}\` 的待审批入群申请。`)
+        requestId = found.join_request_id || ""
+        if (!requestId)
+          return replyMarkdown(e, "找到入群申请，但缺少申请 ID，请使用旧写法指定申请 ID。")
+      } catch (err) {
+        return replyMarkdown(
+          e,
+          `❌ 查询入群申请失败：${errorMessage(err)}\n${errorHint(err)}`,
+        )
+      }
+    }
     const action = actionText === "同意" ? "approve" : actionText === "拒绝" ? "decline" : "blacklist"
     const reason = shortText(
       reasonRaw?.trim() ||
@@ -1731,6 +2007,8 @@ const handlers = {
   "notice.group.bot_permission_change": onBotStateChange,
   "notice.group.member_role_change": onBotStateChange,
 }
+
+watchConfigRoot()
 
 if (typeof globalThis.Bot?.on === "function") {
   const BotRef = globalThis.Bot
