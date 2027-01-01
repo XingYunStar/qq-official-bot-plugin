@@ -4,7 +4,8 @@
   "description": "TRSS-Yunzai QQBot 适配器插件（基于 qq-official-bot 重写，兼容旧版 QQBot-Plugin）",
   "type": "module",
   "scripts": {
-    "test": "node test/run.mjs"
+    "test": "node test/run.mjs",
+    "test:market": "node test/plugin-market.test.mjs"
   },
   "author": "XingYunStar",
   "contributors": [

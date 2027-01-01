@@ -17,7 +17,7 @@
 
 <br>
 
-[快速开始](#快速开始) · [WebUI](#webui) · [功能](#新版支持了什么) · [配置](#配置) · [更新日志](CHANGELOG.md) · [QQ 群](https://qm.qq.com/q/WdZoPbyPsI)
+[快速开始](#快速开始) · [WebUI](#webui) · [插件市场](#插件市场) · [插件教程](docs/qqbot-plugin-tutorial.md) · [功能](#新版支持了什么) · [配置](#配置) · [更新日志](CHANGELOG.md) · [QQ 群](https://qm.qq.com/q/WdZoPbyPsI)
 
 </div>
 
@@ -37,7 +37,7 @@
 - [数据文件](#-数据文件)
 - [指令沙箱](#-指令沙箱)
 - [测试插件](#测试插件exampleqqbot-testjs)
-- [群管示例插件](#群管示例插件exampleqqbot-group-adminjs)
+- [插件市场](#插件市场)
 - [与旧版的差异](#与旧版的差异)
 - [已知限制](#已知限制)
 - [测试](#测试)
@@ -67,6 +67,7 @@
 - 适配器 ID、`config/QQBot.yaml`、`data/QQBot/`、`#QQBotxxx` 命令全部沿用旧版，**可以从旧版直接迁移**
 - 收发消息内部仍使用 TRSS 熟悉的扁平消息结构，仅在适配器边界转换成 `qq-official-bot` 的 `{ type, data }`
 - 赠送一个功能测试插件（[example/qqbot-test.js](example/qqbot-test.js)），首次启动时自动安装到 `plugins/example/`，方便验证各项能力
+- WebUI 插件页面：本地插件、插件市场、发布单文件插件，以及完整的 [QQBot 插件开发教程](docs/qqbot-plugin-tutorial.md)
 
 ---
 
@@ -129,8 +130,9 @@ sequenceDiagram
 
 | 日期 | 更新 |
 | --- | --- |
-| 2027-01-01 | 新增群管示例插件 `example/qqbot-group-admin.js`：禁言/撤回/入群申请/欢迎/违禁词 |
-| 2027-01-01 | 群管示例插件增强：乱序/中文禁言、简化入群审批、违禁词带声调拼音、配置自动重载 |
+| 2027-01-01 | 新增 WebUI 插件页面与插件市场：本地插件、搜索/安装/发布、完整开发教程 |
+| 2027-01-01 | 插件市场内置独立插件 QQBot 群管（禁言/撤回/入群申请/欢迎/违禁词） |
+| 2027-01-01 | QQBot 群管插件增强：中文乱序禁言、简化入群审批、违禁词带声调拼音、配置自动重载 |
 | 2027-01-01 | 适配器支持 C2C 自动建议（`suggest_prompt`），测试插件新增 `#qqbot自动建议`，沙箱可显示建议 |
 | 2026-11-23 | 视频/语音不再误走图片压缩；群文件临时链接改用 `/qqbotfile/` |
 | 2026-11-23 | 被动回复重构：优先当前消息 ID，按权限切换主动消息，消息池按 60 分钟 / 5 分钟范围回退 |
@@ -370,6 +372,7 @@ https:
 | **Markdown / 图文卡片** | 支持 Markdown、表格、KaTeX 颜色公式、图片、内嵌键盘按钮和 `msg_type=8` 图文卡片；卡片可同时携带 keyboard |
 | **自动建议** | C2C 单聊文本 / Markdown 消息支持 `suggest_prompt`；在消息中加入 `{ type: "suggest", data: ["建议1", "建议2"] }` 即可，最多 3 条（仅私聊，群聊自动忽略） |
 | **WebUI** | 内置管理面板：配置、日志、报错、数据、素材、群成员、群聊、菜单、运营数据；群聊支持右键退出；配置只填 AppID+AppSecret 自动获取机器人 QQ；密码在日志和 `data/QQBot/webui.json` |
+| **插件页面 / 插件市场** | 「插件」页：本地插件扫描、市场搜索、安装到 `plugins/example/`、发布单文件插件、完整 QQBot 插件开发教程；市场数据在 `data/QQBot/plugin-market/` |
 | **测试插件自动安装** | 首次启动把 `example/qqbot-test.js` 复制到 `plugins/example/`，并向 master 发送使用说明（单聊） |
 
 ## 配置
@@ -725,18 +728,35 @@ master:
 
 找不到可用 master 时只会输出一条 warn 日志，不影响使用。
 
-## 群管示例插件（example/qqbot-group-admin.js）
+## 插件市场
 
-把 NebulaData 的 `GroupAdmin.n` 伪代码群管功能移植为独立的 TRSS 插件。**不会自动安装**，需要手动复制：
+WebUI 新增「插件」页面，包含「本地插件」「插件市场」「开发教程」三个子页：
 
-```bash
-# 在 TRSS-Yunzai 目录下执行
-cp plugins/qq-official-bot-plugin/example/qqbot-group-admin.js plugins/example/
-```
+- **本地插件**：扫描 `plugins/` 与 `plugins/example/*.js`，显示名称、描述、类型、版本/作者、路径、大小/更新时间；单文件插件可一键发布到市场。
+- **插件市场**：支持搜索、安装到 `plugins/example/`、发布单文件插件。市场数据保存在 `data/QQBot/plugin-market/`。
+- **开发教程**：完整教程见 [docs/qqbot-plugin-tutorial.md](docs/qqbot-plugin-tutorial.md)，覆盖 TRSS-Yunzai 插件基础、QQ 官方机器人适配器、Markdown/按钮、群管 API、入群申请、事件监听、发布流程。
 
-> 只对 `adapter_id === "QQBot"` 生效；需要机器人是群管理员。违禁词还需要群主开启「获取群内全部消息」。示例使用 Markdown 和按钮，建议适配器保持默认的 Markdown 模式。入群申请通知依赖 `GROUP_MEMBER` intent（适配器默认开启）。
+> 市场目前是本地市场，只支持单文件 `.js` 插件；安装到 `plugins/example/` 后由 TRSS 热加载。插件代码会执行，请只安装可信插件。
+>
+> 单文件插件不会自动安装 npm 依赖；需要第三方包时，请确认 TRSS 环境已安装，或在目录插件中声明依赖。
 
-### 功能
+![插件市场](docs/screenshots/plugin-market.png)
+
+### 内置插件：QQBot 群管
+
+「QQBot 群管」是独立插件，不是适配器内置功能；由插件市场分发。安装方式：
+
+1. 登录 WebUI → 插件 → 插件市场。
+2. 搜索「群管」。
+3. 点击「安装」，文件会写入 `plugins/example/qqbot-group-admin.js`。
+
+> 也可以手动复制 `market/plugins/qqbot-group-admin.js` 到 `plugins/example/`。
+>
+> 插件源码：`market/plugins/qqbot-group-admin.js`；安装后：`plugins/example/qqbot-group-admin.js`。
+>
+> 只对 `adapter_id === "QQBot"` 生效；需要机器人是群管理员。违禁词还需要群主开启「获取群内全部消息」。插件使用 Markdown 和按钮，建议适配器保持默认的 Markdown 模式。入群申请通知依赖 `GROUP_MEMBER` intent（适配器默认开启）。
+
+#### 功能
 
 - 禁言 / 解禁：支持 `@成员` 或 openid，也支持 `@成员 禁言`、`禁言@成员`、`@成员 解禁`、`解禁@成员`（兼容「解决」）；时长支持乱序、中文数字和混合写法，如 `2小时五天8秒十二分钟`、`两小时三十二分零八秒一二天`，也支持 `1天2小时3分钟4秒`、`1d2h3m4s`、纯数字秒，`0` 表示解禁，最多 30 天
 - 撤回：引用消息后发送 `/撤回`，或 `/撤回 <消息ID>`
@@ -748,7 +768,7 @@ cp plugins/qq-official-bot-plugin/example/qqbot-group-admin.js plugins/example/
 
 > 中文数字支持标准写法（`十二`、`三十二`）和逐位写法（`一二`=12、`零八`=8），`两`=2；乱序单位会按秒累加。
 
-### 命令
+#### 命令
 
 | 命令 | 说明 |
 | --- | --- |
@@ -777,7 +797,7 @@ cp plugins/qq-official-bot-plugin/example/qqbot-group-admin.js plugins/example/
 | `/删除违禁词 <词>` / `/ID删除违禁词 <序号>` / `/清空违禁词` | 删除 / 清空违禁词 |
 | `/处理入群申请 <openid> <同意 / 拒绝 / 拉黑拒绝> [理由]` | 处理入群申请（自动查找该用户最新申请 ID；旧写法 `<openid> <申请ID> <操作> [理由]` 仍兼容） |
 
-### 数据文件
+#### 数据文件
 
 ```text
 data/QQBot/group-admin/<机器人QQ号>/<群openid>/config.json    # 本群配置
@@ -786,7 +806,7 @@ data/QQBot/group-admin/<机器人QQ号>/<群openid>/members.json  # 入群申请
 
 > `config.json` 保存完整违禁词明文，请通过 WebUI 登录后查看；群内 `/违禁词列表` 优先显示带声调拼音，非中文词条隐藏。违禁词拼音依赖 `pinyin-pro`（已加入适配器依赖，安装依赖后生效），未安装时回退为隐藏词条。
 
-### 与伪代码的差异 / 升级
+#### 与伪代码的差异 / 升级
 
 - 事件消息优先使用官方 `event_id` 被动回复，失败再回退到适配器 / 主动发送，减少主动消息权限依赖
 - 配置、昵称、机器人状态都有缓存，避免每条消息都请求接口；配置/昵称文件用 `fs.watch` 自动监听重载，`/群管重载` 作为手动兜底并强制刷新机器人状态；不支持递归监听的环境回退到 30s/60s 缓存
@@ -820,6 +840,8 @@ data/QQBot/group-admin/<机器人QQ号>/<群openid>/members.json  # 入群申请
 - 被动回复消息池保留 60 分钟；单条消息不限制尝试次数。仅明确的被动消息 ID 错误换下一条，连续失败后走主动消息（受主动消息配额限制）
 - 素材上传需要开放平台相应接口权限，失败时会自动回退公网 URL
 - 群内全量消息需要在群聊中点击机器人头像，进入设置，修改「获取群消息范围」
+- 插件市场目前是本地市场，只支持单文件 `.js` 插件；目录插件只展示、不能直接发布；安装后依赖 TRSS 热加载或重启
+- 市场插件代码会在 TRSS 中执行，只应安装/发布可信代码
 
 ## 测试
 
@@ -828,6 +850,12 @@ npm test
 ```
 
 离线集成测试：用桩替代 TRSS 框架与网络，但使用真实的 `qq-official-bot` 解析和真实插件代码，覆盖连接、消息解析、全量消息、群引用收发、元素转换、频道 multipart、被动回复消息池、Markdown 素材上传、引用索引持久化、群管理 API、通知、自动安装、master 说明、重连、冲突保护等（173 条断言）。
+
+插件市场独立测试（本地插件扫描、市场搜索/发布/安装、覆盖冲突、教程读取）：
+
+```bash
+npm run test:market
+```
 
 ## 致谢
 

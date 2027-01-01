@@ -17,9 +17,18 @@
 - WebUI 指令沙箱支持显示自动建议
 - 群聊中自动忽略 `suggest` 段，避免不支持的场景报错
 
-### 群管示例插件
+### 插件页面 / 插件市场
 
-- 新增 `example/qqbot-group-admin.js`，移植 GroupAdmin.n 的群管功能
+- WebUI 新增「插件」页面：本地插件、插件市场、开发教程
+- 本地插件扫描 `plugins/` 与 `plugins/example/*.js`；市场支持搜索、安装到 `plugins/example/`、发布单文件插件
+- 市场数据保存在 `data/QQBot/plugin-market/`，相同 SHA-256 内容去重
+- 新增完整教程 `docs/qqbot-plugin-tutorial.md`（TRSS-Yunzai + QQ 官方机器人）
+- 新增 `test/plugin-market.test.mjs` 和 `npm run test:market`（19 条断言）
+- 内置独立插件 QQBot 群管（`market/plugins/qqbot-group-admin.js`），不是适配器内置功能
+
+### QQBot 群管插件（插件市场内置）
+
+- 新增独立插件 `market/plugins/qqbot-group-admin.js`，放入插件市场
 - 支持禁言/解禁、撤回、群管状态、进群欢迎/退群欢送、入群申请审批/关键词自动同意、违禁词检测
 - 禁言时长支持乱序、中文数字和混合写法；命令支持 `@成员 禁言` / `禁言@成员` / `@成员 解禁` / `解禁@成员`，并兼容「解决」
 - 处理入群申请只需 openid，自动查找该用户最新待审批申请 ID；旧写法仍兼容

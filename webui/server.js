@@ -19,6 +19,15 @@ import { fetchStats } from "../model/stats.js"
 import { fetchBotQQ, parseTokenLine, parseCompactTokenLine } from "../components/token.js"
 import { dayKey } from "../components/group-stats.js"
 import { runSandbox, startSandbox, removeSandboxBot } from "../components/sandbox.js"
+import {
+  ensurePluginMarket,
+  listLocalPlugins,
+  readLocalPlugin,
+  listMarketPlugins,
+  installMarketPlugin,
+  publishMarketPlugin,
+  getPluginTutorial,
+} from "./plugin-market.js"
 
 const DATA_DIR = path.join("data", "QQBot")
 const AUTH_FILE = path.join(DATA_DIR, "webui.json")
@@ -680,6 +689,9 @@ export function startWebUI({ adapter, config, configSave, Bot, logger }) {
   globalThis.__qqbotChatMembers = (id, group) => adapter.groupChat?.members?.(id, group) || []
   const auth = loadAuth()
   const htmlFile = path.join(import.meta.dirname, "index.html")
+  ensurePluginMarket().catch(err =>
+    logger.warn(`[QQBot WebUI] 插件市场初始化失败：${err.message || err}`),
+  )
 
   const configuredAppids = () => {
     const ids = new Set()
@@ -1074,6 +1086,55 @@ export function startWebUI({ adapter, config, configSave, Bot, logger }) {
           invalidateDataUsage()
           return json(res, 200, { ok: true })
         } catch (err) { return json(res, 400, { error: String(err.message || err) }) }
+      }
+
+      // ---- plugin market ----
+      if (pathname === "/api/plugins/local" && req.method === "GET") {
+        try {
+          return json(res, 200, await listLocalPlugins())
+        } catch (err) {
+          return json(res, 500, { error: String(err.message || err) })
+        }
+      }
+      if (pathname === "/api/plugins/local/read" && req.method === "GET") {
+        try {
+          return json(res, 200, await readLocalPlugin(url.searchParams.get("path") || ""))
+        } catch (err) {
+          return json(res, 400, { error: String(err.message || err) })
+        }
+      }
+      if (pathname === "/api/plugins/market" && req.method === "GET") {
+        try {
+          return json(res, 200, await listMarketPlugins(url.searchParams.get("q") || ""))
+        } catch (err) {
+          return json(res, 500, { error: String(err.message || err) })
+        }
+      }
+      if (pathname === "/api/plugins/market/install" && req.method === "POST") {
+        try {
+          const body = JSON.parse((await readBody(req)) || "{}")
+          const data = await installMarketPlugin(String(body.id || ""), { overwrite: !!body.overwrite })
+          return json(res, 200, data)
+        } catch (err) {
+          if (err?.code === "PLUGIN_EXISTS")
+            return json(res, 409, { error: err.message, code: err.code, ...(err.details || {}) })
+          return json(res, 400, { error: String(err.message || err) })
+        }
+      }
+      if (pathname === "/api/plugins/market/publish" && req.method === "POST") {
+        try {
+          const body = JSON.parse((await readBody(req)) || "{}")
+          return json(res, 200, await publishMarketPlugin(body))
+        } catch (err) {
+          return json(res, 400, { error: String(err.message || err) })
+        }
+      }
+      if (pathname === "/api/plugins/tutorial" && req.method === "GET") {
+        try {
+          return json(res, 200, await getPluginTutorial())
+        } catch (err) {
+          return json(res, 500, { error: String(err.message || err) })
+        }
       }
 
       // ---- status ----

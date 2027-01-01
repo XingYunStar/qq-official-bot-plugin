@@ -8,7 +8,7 @@
 <script>
 try{const t=localStorage.getItem('qqbot_theme');document.documentElement.dataset.theme=t||'dark'}catch(e){}
 </script>
-<link rel="stylesheet" href="/style.css?v=20261226.2">
+<link rel="stylesheet" href="/style.css?v=20270101.1">
 <link rel="stylesheet" href="/vendor/katex.min.css">
 </head>
 <body>
@@ -68,6 +68,7 @@ try{const t=localStorage.getItem('qqbot_theme');document.documentElement.dataset
       <button data-tab="sandbox"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 3v4M15 3v4M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v4M8 21h8"/></svg></span>沙箱</button>
       <button data-tab="system"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/></svg></span>系统状态</button>
       <button data-tab="materials"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/></svg></span>素材</button>
+      <button data-tab="plugins"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg></span>插件</button>
       <button data-tab="groups"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>群管理</button>
       <button data-tab="chat"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.9 8.9 0 0 1-3.8-.9L3 21l1.9-5.1A8.4 8.4 0 0 1 12 3.5a8.4 8.4 0 0 1 9 8z"/></svg></span>群聊</button>
       <button data-tab="qq"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 2l-2 2m-7.6 7.6a5 5 0 1 1-7.1 7.1 5 5 0 0 1 7.1-7.1zm0 0L15 8m0 0l3 3m-3-3l3-3"/></svg></span>QQ 登录</button>
@@ -312,6 +313,52 @@ try{const t=localStorage.getItem('qqbot_theme');document.documentElement.dataset
     <div style="overflow:auto"><table id="matTable"></table></div>
   </section>
 
+  <section id="tab-plugins" class="hide">
+    <div class="row between plugin-page-head">
+      <div>
+        <h2 style="margin:0">插件中心</h2>
+        <p class="muted" style="margin:4px 0 0">本地插件、插件市场与 QQBot 插件开发教程。</p>
+      </div>
+      <div class="seg" id="pluginTabs">
+        <button data-plugin-tab="local" class="on">本地插件</button>
+        <button data-plugin-tab="market">插件市场</button>
+        <button data-plugin-tab="tutorial">开发教程</button>
+      </div>
+    </div>
+    <div id="pluginPaneLocal">
+      <div class="row between" style="margin-top:16px">
+        <div class="row">
+          <input id="pluginLocalSearch" placeholder="搜索本地插件…" style="min-width:260px">
+          <button class="ghost" id="pluginLocalRefresh">刷新</button>
+        </div>
+        <span class="muted" id="pluginLocalSummary"></span>
+      </div>
+      <div class="table-wrap" style="margin-top:12px"><table id="pluginLocalTable"></table></div>
+    </div>
+    <div id="pluginPaneMarket" class="hide">
+      <div class="row between" style="margin-top:16px">
+        <div class="row">
+          <input id="pluginMarketSearch" placeholder="搜索插件名称、作者、标签…" style="min-width:300px">
+          <button class="ghost" id="pluginMarketRefresh">刷新</button>
+        </div>
+        <div class="row">
+          <button class="ghost" id="pluginTutorialBtn">写插件教程</button>
+          <button id="pluginPublishBtn">发布插件</button>
+        </div>
+      </div>
+      <p class="muted" id="pluginMarketSummary" style="margin-top:8px"></p>
+      <p class="plugin-warning" id="pluginMarketWarning">⚠️ 插件代码会在 TRSS 中执行；请只安装可信插件。安装到 <code>plugins/example/</code> 后会触发热加载。</p>
+      <div class="plugin-market-grid" id="pluginMarketList"></div>
+    </div>
+    <div id="pluginPaneTutorial" class="hide">
+      <div class="row between" style="margin-top:16px">
+        <button class="ghost" id="pluginTutorialBack">← 返回插件市场</button>
+        <span class="muted" id="pluginTutorialMeta"></span>
+      </div>
+      <div class="plugin-tutorial" id="pluginTutorialContent">加载中…</div>
+    </div>
+  </section>
+
   <section id="tab-groups" class="hide">
     <div class="grid cards" id="grpCards"></div>
     <div style="overflow:auto;margin-top:14px"><table id="grpTable"></table></div>
@@ -499,14 +546,33 @@ try{const t=localStorage.getItem('qqbot_theme');document.documentElement.dataset
     <p class="muted">最长 30 天；需要机器人是群主或管理员。</p>
   </div>
 </div>
+<div class="modal hide" id="pluginPublishModal">
+  <div class="modal-box plugin-publish-box">
+    <div class="modal-head"><strong>发布插件到市场</strong><button class="icon-btn" data-close="pluginPublishModal">×</button></div>
+    <p class="muted">市场当前支持单文件 <code>.js</code> 插件，发布后可在市场中搜索并安装到 <code>plugins/example/</code>。插件代码会在安装后由 TRSS 加载执行，请只发布可信代码。</p>
+    <div class="plugin-form-grid">
+      <label>插件名称<input id="pluginPubName" maxlength="80" placeholder="例如：QQBot 群管"></label>
+      <label>版本<input id="pluginPubVersion" maxlength="30" value="1.0.0"></label>
+      <label>作者<input id="pluginPubAuthor" maxlength="60" placeholder="你的名字"></label>
+      <label>安装文件名<input id="pluginPubFilename" maxlength="80" placeholder="my-plugin.js"></label>
+      <label class="wide">简介<textarea id="pluginPubDesc" maxlength="500" style="min-height:70px" placeholder="插件功能简介"></textarea></label>
+      <label class="wide">标签<input id="pluginPubTags" placeholder="群管, 禁言, 入群申请"></label>
+      <label class="wide">从本地插件载入<select id="pluginPubLocal"><option value="">选择 plugins/ 下的单文件插件…</option></select></label>
+      <label class="wide">插件代码<textarea id="pluginPubCode" style="min-height:260px" placeholder="export class MyPlugin extends plugin { ... }"></textarea></label>
+      <label class="wide">或选择电脑上的 .js 文件<input id="pluginPubFile" type="file" accept=".js,text/javascript"></label>
+    </div>
+    <div class="row" style="margin-top:12px;justify-content:flex-end">
+      <button class="ghost" data-close="pluginPublishModal">取消</button>
+      <button id="pluginPubSubmit">发布到市场</button>
+    </div>
+    <p class="muted" id="pluginPubMsg"></p>
+  </div>
+</div>
 <div class="ctx-menu hide" id="ctxMenu"></div>
 <div class="toast" id="toast"><span id="toastMsg"></span><button type="button" class="toast-close" id="toastClose" aria-label="关闭">×</button></div>
 <script src="/vendor/marked.umd.js"></script>
 <script src="/vendor/katex.min.js"></script>
 <script src="/vendor/purify.min.js"></script>
-<script src="/app.js?v=20261226.1"></script>
-</body>
-</html>
-
+<script src="/app.js?v=20270101.1"></script>
 </body>
 </html>

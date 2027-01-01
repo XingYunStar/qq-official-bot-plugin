@@ -1,6 +1,7 @@
 /**
- * QQBot 群管示例插件（GroupAdmin）
+ * QQBot 群管插件（GroupAdmin）
  *
+ * 独立插件，通过 QQBot WebUI 插件市场分发；安装后位于 plugins/example/。
  * 将 NebulaData 的 GroupAdmin.n 伪代码群管功能移植到 TRSS-Yunzai / QQBot 适配器：
  * - 群管帮助、禁言/解禁（支持 @ 与 openid、中文时长）、撤回、群管状态
  * - 新人进群欢迎 / 退群欢送（可开关、可自定义模板）
@@ -10,7 +11,7 @@
  * 只对 adapter_id === "QQBot" 生效，不影响 ICQQ 等其它适配器。
  * 需要机器人是群管理员；违禁词还需要群主开启「获取群内全部消息」。
  *
- * 安装：把本文件复制到运行目录的 plugins/example/（即 TRSS-Yunzai/plugins/example/）后重启（或等待插件热加载）。
+ * 安装：在 WebUI → 插件 → 插件市场搜索「群管」安装（安装到 plugins/example/）；也可手动复制到 plugins/example/。
  */
 import fs from "node:fs/promises"
 import fsSync from "node:fs"
@@ -1284,8 +1285,8 @@ async function onBotStateChange(e) {
 export class QQBotGroupAdmin extends plugin {
   constructor() {
     super({
-      name: "QQBot群管示例",
-      dsc: "QQBot 群管示例：禁言/撤回/入群申请/欢迎/违禁词",
+      name: "QQBot 群管",
+      dsc: "QQBot 群管：禁言/撤回/入群申请/欢迎/违禁词",
       event: "message",
       rule: [
         { reg: "^[/#]?群管(?:功能|菜单|帮助)?$", fnc: "help" },

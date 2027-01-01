@@ -84,6 +84,9 @@ let state = {
   dataPath: "", dataParent: "", dataCurrent: null, dataEditing: false,
   sandboxBusy: false, sandboxHistory: [], sandboxController: null,
   chatMembers: [], chatMembersLocalOnly: false, chatBotRole: "", chatReply: null, chatMentions: [], chatMap: new Map(),
+  pluginTab: "local", pluginLocal: [], pluginMarket: [], pluginLocalQuery: "", pluginMarketQuery: "",
+  pluginTutorial: null, pluginTutorialLoaded: false, pluginLocalLoaded: false, pluginMarketLoaded: false,
+  pluginMarketTotal: 0, pluginLocalTimer: null, pluginMarketTimer: null,
 }
 let toastTimer = null
 const toast = (msg, sticky = false) => {
@@ -109,7 +112,12 @@ async function api(url, opts={}) {
     showSetup()
     throw new Error(data.error || "请先设置密码")
   }
-  if (!res.ok) throw new Error(data.error || res.statusText)
+  if (!res.ok) {
+    const err = new Error(data.error || res.statusText)
+    err.status = res.status
+    err.data = data
+    throw err
+  }
   return data
 }
 function showSetup() {
@@ -198,6 +206,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   if (b.dataset.tab === "data") loadDataDir(state.dataPath)
   if (b.dataset.tab === "sandbox") $("#sbxCommand")?.focus()
   if (b.dataset.tab === "materials") loadMaterials()
+  if (b.dataset.tab === "plugins") loadPluginsPage()
   if (b.dataset.tab === "groups") loadGroups()
   if (b.dataset.tab === "chat") { loadChatGroups(); startChatRefresh() }
   else stopChatRefresh()
@@ -3341,6 +3350,7 @@ const TAB_META = {
   sandbox: ["指令沙箱", "模拟消息并测试机器人指令回复"],
   system: ["系统状态", "负载、CPU、GPU、内存、SWAP、磁盘与网络"],
   materials: ["素材管理", "Markdown / 图片素材复用与清理"],
+  plugins: ["插件", "本地插件、插件市场与 QQBot 插件开发教程"],
   groups: ["群管理", "成员、禁言、踢人与黑名单"],
   chat: ["群聊", "实时群消息、富媒体与机器人发言"],
   qq: ["QQ 开放平台", "扫码登录并选择要查看的机器人"],
@@ -3415,6 +3425,7 @@ const PALETTE_ACTIONS = [
   { label: "指令沙箱", icon: "SB", run: () => switchTab("sandbox") },
   { label: "系统状态", icon: "04", hint: "Alt+4", run: () => switchTab("system") },
   { label: "素材管理", icon: "04", hint: "Alt+4", run: () => switchTab("materials") },
+  { label: "插件市场", icon: "PL", run: () => { switchTab("plugins"); switchPluginTab("market") } },
   { label: "群管理", icon: "05", hint: "Alt+5", run: () => switchTab("groups") },
   { label: "QQ 开放平台", icon: "06", hint: "Alt+6", run: () => switchTab("qq") },
   { label: "菜单 / 面板", icon: "07", hint: "Alt+7", run: () => switchTab("menu") },
@@ -3471,6 +3482,354 @@ document.addEventListener("keydown", e => {
     if (state.tab === "config") { e.preventDefault(); $("#cfgSave").click() }
   } else if (e.key === "?" && !typing) { e.preventDefault(); openHelp() }
   else if (e.key === "Escape") { closePalette(); $("#help").classList.add("hide") }
+})
+
+/* ---------- plugin center ---------- */
+function pluginTime(ts) {
+  if (!ts) return "—"
+  try { return new Date(ts).toLocaleString("zh-CN", { hour12: false }) } catch { return "—" }
+}
+
+let tutorialMarkdownParser = null
+function getTutorialMarkdownParser() {
+  if (tutorialMarkdownParser) return tutorialMarkdownParser
+  if (typeof marked === "undefined" || typeof marked.Marked !== "function") return null
+  try {
+    const slug = text => String(text)
+      .toLowerCase()
+      .trim()
+      .replace(/[^\p{L}\p{N}\s-]/gu, "")
+      .replace(/\s+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-+|-+$/g, "")
+    const parser = new marked.Marked({ gfm: true, breaks: false })
+    parser.use({
+      renderer: {
+        heading({ tokens, depth }) {
+          const text = this.parser.parseInline(tokens)
+          const plain = text.replace(/<[^>]+>/g, "")
+          return `<h${depth} id="${slug(plain)}">${text}</h${depth}>\n`
+        },
+      },
+    })
+    tutorialMarkdownParser = parser
+  } catch {
+    tutorialMarkdownParser = null
+  }
+  return tutorialMarkdownParser
+}
+
+function renderMarkdownDoc(text) {
+  let html
+  const parser = getTutorialMarkdownParser()
+  if (parser) {
+    try { html = parser.parse(String(text || "")) }
+    catch { html = `<pre>${esc(text)}</pre>` }
+  } else if (typeof marked !== "undefined") {
+    try { html = marked.parse(String(text || ""), { gfm: true, breaks: false }) }
+    catch { html = `<pre>${esc(text)}</pre>` }
+  } else html = `<pre>${esc(text)}</pre>`
+  if (typeof DOMPurify !== "undefined") html = DOMPurify.sanitize(html, { ADD_ATTR: ["target"] })
+  return html.replace(/<a\s(?![^>]*href="#)/gi, '<a target="_blank" rel="noreferrer" ')
+}
+
+function renderLocalPlugins() {
+  const q = String(state.pluginLocalQuery || "").trim().toLowerCase()
+  const list = (state.pluginLocal || []).filter(item =>
+    !q || [item.name, item.description, item.author, item.version, item.path, item.typeLabel].join(" ").toLowerCase().includes(q)
+  )
+  const single = (state.pluginLocal || []).filter(item => item.singleFile).length
+  const dirs = (state.pluginLocal || []).filter(item => item.type === "directory").length
+  $("#pluginLocalSummary").textContent = `共 ${state.pluginLocal.length} 个 · 单文件 ${single} · 目录插件 ${dirs}`
+  if (!list.length) {
+    $("#pluginLocalTable").innerHTML = `<tbody><tr><td colspan="6" class="table-empty">${state.pluginLocal.length ? "没有匹配的本地插件" : "还没有扫描到本地插件"}</td></tr></tbody>`
+    return
+  }
+  $("#pluginLocalTable").innerHTML = `
+    <thead><tr><th>插件</th><th>类型</th><th>版本 / 作者</th><th>路径</th><th>大小 / 更新时间</th><th>操作</th></tr></thead>
+    <tbody>${list.map(item => `
+      <tr>
+        <td>
+          <div class="plugin-local-name">${esc(item.name)} ${item.isAdapter ? '<span class="plugin-badge builtin">当前适配器</span>' : ""}</div>
+          <div class="plugin-local-desc">${esc(item.description || "（未声明 dsc / description）")}</div>
+        </td>
+        <td><span class="pill">${esc(item.typeLabel || item.type)}</span></td>
+        <td>${item.version ? `v${esc(item.version)}` : '<span class="faint">—</span>'}${item.author ? `<div class="muted" style="font-size:11px">${esc(item.author)}</div>` : ""}</td>
+        <td><div class="plugin-local-path">${esc(item.path)}</div></td>
+        <td class="muted">${item.size ? fmtBytes(item.size) : "—"}<div style="font-size:10px">${esc(pluginTime(item.mtime))}</div></td>
+        <td>
+          <div class="plugin-actions">
+            ${item.canPublish
+              ? `<button class="ghost" data-plugin-publish="${esc(item.path)}">发布到市场</button>`
+              : `<button class="ghost" disabled title="市场暂只支持单文件 .js 插件">发布到市场</button>`}
+          </div>
+        </td>
+      </tr>`).join("")}</tbody>`
+}
+
+async function loadLocalPlugins() {
+  try {
+    const data = await api("/api/plugins/local")
+    state.pluginLocal = data.plugins || []
+    state.pluginLocalLoaded = true
+    renderLocalPlugins()
+    fillPublishLocalOptions()
+  } catch (e) {
+    toast(e.message, true)
+  }
+}
+
+function renderMarketPlugins() {
+  const list = state.pluginMarket || []
+  $("#pluginMarketSummary").textContent = `市场共 ${state.pluginMarketTotal || list.length} 个插件，当前显示 ${list.length} 个；安装目录 plugins/example/`
+  if (!list.length) {
+    $("#pluginMarketList").innerHTML = `<div class="plugin-market-empty">没有找到匹配的插件${state.pluginMarketQuery ? `：${esc(state.pluginMarketQuery)}` : ""}</div>`
+    return
+  }
+  $("#pluginMarketList").innerHTML = list.map(item => {
+    const installed = item.installed && item.installedSame
+    const canOverwrite = item.installed && !item.installedSame
+    const status = item.broken
+      ? '<span class="plugin-badge overwrite">文件缺失</span>'
+      : installed
+        ? '<span class="plugin-badge installed">已安装</span>'
+        : canOverwrite
+          ? '<span class="plugin-badge overwrite">可覆盖</span>'
+          : '<span class="plugin-badge uninstalled">未安装</span>'
+    const installButton = item.broken
+      ? `<button class="ghost" disabled>文件缺失</button>`
+      : installed
+        ? `<button class="ghost" disabled>已安装</button>`
+        : canOverwrite
+          ? `<button class="ghost" data-plugin-install="${esc(item.id)}" data-overwrite="1">覆盖安装</button>`
+          : `<button data-plugin-install="${esc(item.id)}">安装</button>`
+    const tags = (item.tags || []).map(tag => `<span class="plugin-tag">${esc(tag)}</span>`).join("")
+    return `
+      <div class="card plugin-card">
+        <div class="plugin-card-head">
+          <div>
+            <div class="plugin-card-name">${esc(item.name)}</div>
+            <div class="plugin-card-sub">${esc(item.author || "匿名")}${item.version ? ` · v${esc(item.version)}` : ""}</div>
+          </div>
+          <div class="plugin-badges">
+            <span class="plugin-badge ${item.source === "builtin" ? "builtin" : "published"}">${esc(item.sourceLabel || (item.source === "builtin" ? "内置" : "已发布"))}</span>
+            ${status}
+          </div>
+        </div>
+        <div class="plugin-card-desc">${esc(item.description || "（没有简介）")}</div>
+        ${tags ? `<div class="plugin-tags">${tags}</div>` : ""}
+        <div class="plugin-card-meta">
+          <span>文件：${esc(item.filename || "—")}</span>
+          <span>大小：${item.size ? fmtBytes(item.size) : "—"} · 更新：${esc(pluginTime(item.updatedAt))}</span>
+          <span>安装到：${esc(item.path || `plugins/example/${item.filename}`)}</span>
+        </div>
+        <div class="plugin-card-foot">
+          <span class="muted" style="font-size:10px">${item.broken ? "市场文件缺失，无法安装" : "安装后由 TRSS 热加载"}</span>
+          <div class="plugin-card-actions">${installButton}</div>
+        </div>
+      </div>`
+  }).join("")
+}
+
+async function loadMarketPlugins() {
+  const q = $("#pluginMarketSearch")?.value.trim() || ""
+  try {
+    const data = await api("/api/plugins/market?q=" + encodeURIComponent(q))
+    state.pluginMarket = data.plugins || []
+    state.pluginMarketTotal = data.total || state.pluginMarket.length
+    state.pluginMarketQuery = q
+    state.pluginMarketLoaded = true
+    renderMarketPlugins()
+  } catch (e) {
+    toast(e.message, true)
+  }
+}
+
+async function loadPluginTutorial() {
+  if (state.pluginTutorialLoaded && state.pluginTutorial != null) {
+    $("#pluginTutorialContent").innerHTML = renderMarkdownDoc(state.pluginTutorial)
+    return
+  }
+  $("#pluginTutorialContent").innerHTML = '<div class="muted">加载教程中…</div>'
+  try {
+    const data = await api("/api/plugins/tutorial")
+    state.pluginTutorial = data.markdown || ""
+    state.pluginTutorialLoaded = true
+    $("#pluginTutorialMeta").textContent = `${data.path || "docs/qqbot-plugin-tutorial.md"} · 更新于 ${pluginTime(data.updatedAt)}`
+    $("#pluginTutorialContent").innerHTML = renderMarkdownDoc(state.pluginTutorial)
+  } catch (e) {
+    $("#pluginTutorialContent").innerHTML = `<div class="plugin-market-empty">${esc(e.message)}</div>`
+  }
+}
+
+function switchPluginTab(tab) {
+  const next = ["local", "market", "tutorial"].includes(tab) ? tab : "local"
+  state.pluginTab = next
+  document.querySelectorAll("#pluginTabs button").forEach(btn => btn.classList.toggle("on", btn.dataset.pluginTab === next))
+  $("#pluginPaneLocal").classList.toggle("hide", next !== "local")
+  $("#pluginPaneMarket").classList.toggle("hide", next !== "market")
+  $("#pluginPaneTutorial").classList.toggle("hide", next !== "tutorial")
+  if (next === "local" && !state.pluginLocalLoaded) loadLocalPlugins()
+  if (next === "market" && !state.pluginMarketLoaded) loadMarketPlugins()
+  if (next === "tutorial" && !state.pluginTutorialLoaded) loadPluginTutorial()
+  window.scrollTo({ top: 0, behavior: "smooth" })
+}
+
+function loadPluginsPage() {
+  switchPluginTab(state.pluginTab || "local")
+}
+
+async function installPlugin(id, overwrite = false) {
+  try {
+    const data = await api("/api/plugins/market/install", {
+      method: "POST",
+      body: JSON.stringify({ id, overwrite: !!overwrite }),
+    })
+    toast(data.unchanged ? "插件已是最新，无需覆盖" : `已安装到 ${data.path}`)
+    await Promise.all([loadMarketPlugins(), loadLocalPlugins()])
+    return data
+  } catch (e) {
+    if (e.data?.code === "PLUGIN_EXISTS") {
+      const target = e.data.path || e.data.filename || "plugins/example/"
+      if (!confirm(`目标文件已存在：${target}\n\n覆盖后插件会被 TRSS 重新加载执行，确认覆盖？`)) return
+      return installPlugin(id, true)
+    }
+    toast(e.message, true)
+  }
+}
+
+function fillPublishLocalOptions() {
+  const select = $("#pluginPubLocal")
+  if (!select) return
+  const current = select.value
+  const options = (state.pluginLocal || [])
+    .filter(item => item.canPublish)
+    .map(item => `<option value="${esc(item.path)}">${esc(item.name)} · ${esc(item.path)}</option>`)
+    .join("")
+  select.innerHTML = `<option value="">选择 plugins/ 下的单文件插件…</option>${options}`
+  if (current && [...select.options].some(option => option.value === current)) select.value = current
+}
+
+async function loadPublishLocal(path) {
+  if (!path) return
+  try {
+    const data = await api("/api/plugins/local/read?path=" + encodeURIComponent(path))
+    const meta = data.meta || {}
+    $("#pluginPubName").value = meta.name || String(data.filename || "").replace(/\.js$/i, "")
+    $("#pluginPubDesc").value = meta.dsc || ""
+    $("#pluginPubAuthor").value = meta.author || ""
+    $("#pluginPubVersion").value = meta.version || "1.0.0"
+    $("#pluginPubFilename").value = data.filename || ""
+    $("#pluginPubCode").value = data.content || ""
+    $("#pluginPubMsg").textContent = `已载入 ${data.path}`
+  } catch (e) {
+    $("#pluginPubMsg").textContent = e.message
+  }
+}
+
+async function openPublishModal(prefill = {}) {
+  $("#pluginPublishModal").classList.remove("hide")
+  $("#pluginPubMsg").textContent = ""
+  $("#pluginPubName").value = ""
+  $("#pluginPubDesc").value = ""
+  $("#pluginPubAuthor").value = ""
+  $("#pluginPubVersion").value = "1.0.0"
+  $("#pluginPubFilename").value = ""
+  $("#pluginPubTags").value = ""
+  $("#pluginPubCode").value = ""
+  $("#pluginPubFile").value = ""
+  if (!state.pluginLocalLoaded) await loadLocalPlugins()
+  fillPublishLocalOptions()
+  if (prefill.path) {
+    $("#pluginPubLocal").value = prefill.path
+    await loadPublishLocal(prefill.path)
+  } else {
+    $("#pluginPubLocal").value = ""
+  }
+}
+
+$("#pluginTabs")?.querySelectorAll("button").forEach(btn => {
+  btn.onclick = () => switchPluginTab(btn.dataset.pluginTab)
+})
+$("#pluginLocalRefresh").onclick = () => loadLocalPlugins()
+$("#pluginMarketRefresh").onclick = () => loadMarketPlugins()
+$("#pluginTutorialBtn").onclick = () => switchPluginTab("tutorial")
+$("#pluginTutorialBack").onclick = () => switchPluginTab("market")
+$("#pluginPublishBtn").onclick = () => openPublishModal()
+$("#pluginLocalSearch").oninput = e => {
+  state.pluginLocalQuery = e.target.value
+  clearTimeout(state.pluginLocalTimer)
+  state.pluginLocalTimer = setTimeout(renderLocalPlugins, 120)
+}
+$("#pluginMarketSearch").oninput = e => {
+  state.pluginMarketQuery = e.target.value
+  clearTimeout(state.pluginMarketTimer)
+  state.pluginMarketTimer = setTimeout(loadMarketPlugins, 250)
+}
+$("#pluginPubLocal").onchange = e => loadPublishLocal(e.target.value)
+$("#pluginPubFile").onchange = async e => {
+  const file = e.target.files?.[0]
+  if (!file) return
+  if (file.size > 2 * 1024 * 1024) {
+    $("#pluginPubMsg").textContent = "文件超过 2MB"
+    e.target.value = ""
+    return
+  }
+  const text = await file.text()
+  $("#pluginPubCode").value = text
+  if (!$("#pluginPubFilename").value) $("#pluginPubFilename").value = file.name
+  if (!$("#pluginPubName").value) $("#pluginPubName").value = file.name.replace(/\.js$/i, "")
+  $("#pluginPubMsg").textContent = `已读取 ${file.name}（${fmtBytes(file.size)}）`
+}
+$("#pluginPubSubmit").onclick = async () => {
+  const name = $("#pluginPubName").value.trim()
+  const filename = $("#pluginPubFilename").value.trim()
+  const content = $("#pluginPubCode").value
+  if (!name) return ($("#pluginPubMsg").textContent = "请填写插件名称")
+  if (!filename) return ($("#pluginPubMsg").textContent = "请填写安装文件名，例如 my-plugin.js")
+  if (!content.trim()) return ($("#pluginPubMsg").textContent = "请粘贴插件代码或选择 .js 文件")
+  $("#pluginPubSubmit").disabled = true
+  $("#pluginPubMsg").textContent = "发布中…"
+  try {
+    const data = await api("/api/plugins/market/publish", {
+      method: "POST",
+      body: JSON.stringify({
+        name,
+        description: $("#pluginPubDesc").value,
+        author: $("#pluginPubAuthor").value,
+        version: $("#pluginPubVersion").value,
+        tags: $("#pluginPubTags").value,
+        filename,
+        content,
+      }),
+    })
+    if (data.existing) {
+      toast("市场中已存在相同内容的插件")
+    } else {
+      const warning = data.warnings?.length ? `；${data.warnings.join("；")}` : ""
+      toast(`已发布到插件市场${warning}`)
+    }
+    $("#pluginPublishModal").classList.add("hide")
+    $("#pluginMarketSearch").value = ""
+    state.pluginMarketQuery = ""
+    state.pluginMarketLoaded = false
+    await loadMarketPlugins()
+    switchPluginTab("market")
+  } catch (e) {
+    $("#pluginPubMsg").textContent = e.message
+    toast(e.message, true)
+  } finally {
+    $("#pluginPubSubmit").disabled = false
+  }
+}
+document.addEventListener("click", e => {
+  const installBtn = e.target.closest("[data-plugin-install]")
+  if (installBtn) {
+    installPlugin(installBtn.dataset.pluginInstall, installBtn.dataset.overwrite === "1")
+    return
+  }
+  const publishBtn = e.target.closest("[data-plugin-publish]")
+  if (publishBtn) openPublishModal({ path: publishBtn.dataset.pluginPublish })
 })
 
 /* boot */
